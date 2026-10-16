@@ -9,13 +9,44 @@ captura ni perder reuniones si falla la conversión.
 ## Progreso
 
 - Tema claro y tipografía Segoe UI: implementados y probados; commit `63e85a8`.
-- Ventana compacta al minimizar: implementada; las 58 pruebas automatizadas
-  pasan. Queda pendiente la comprobación visual durante una reunión real en
-  Windows.
-- Conversión WAV→MP3: implementada y probada con 63 pruebas automatizadas,
-  incluida conversión real de WAV sintéticos con FFmpeg. Pendiente commit y
-  comprobación manual con una reunión real.
-- Indicador de ejecución en la barra de tareas: pendiente.
+- Ventana compacta al minimizar: implementada; commit `4558979`. Comprobados
+  minimizar/restaurar y eliminación del popup con Tk real en Windows.
+- Conversión WAV→MP3: implementada; commit `372a9bb`. Conversión real de WAV
+  sintéticos, conservación ante fallos y duración en biblioteca verificadas.
+- Identidad e icono en Windows: implementados; commit `61a04b0`. Verificados
+  AppUserModelID e iconos nativos pequeño/grande de la ventana.
+- Reintento manual: disponible en Reuniones mediante
+  **Optimizar / Reintentar MP3**, con confirmación y resultado visible. No repite
+  transcripción ni informes y bloquea captura, actualización de dispositivos y
+  cierre mientras trabaja. No se habilita durante captura o procesamiento.
+- Instalación definida: FFmpeg externo con `libmp3lame` en `PATH`; instrucciones
+  de instalación y verificación en [README.md](README.md). No se distribuye un
+  ejecutable autónomo ni un instalador.
+
+## Verificación de cierre (2026-10-16)
+
+- Suite completa: **85 pruebas aprobadas**, incluidos orden de procesamiento
+  con/sin resumen y error final del proveedor, fallos de conversión, salida vacía,
+  duración incorrecta, reintento, controles bloqueados y conservación de documentos.
+- Prueba real de interfaz Windows con audio sintético en carpeta temporal:
+  FFmpeg ausente conserva WAV y muestra advertencia; reintento en segundo plano
+  genera MP3, elimina WAV validado y actualiza duración sin cambiar documentos.
+- Verificados identidad de proceso, iconos nativos y popup al minimizar/restaurar.
+- FFmpeg instalado en esta máquina y encoder `libmp3lame` comprobados.
+- La prueba sintética no captura audio de usuarios, no llama a Teams ni envía
+  transcripciones a proveedores. No equivale a una reunión real.
+
+### Validaciones externas todavía pendientes
+
+- Reunión real de Teams con resumen activado y desactivado: captura audible,
+  medidores, popup, transcripción, informe, reproducción MP3 y duración.
+- Confirmación visual del icono y del indicador de ejecución de Explorer desde
+  el acceso directo habitual (incluido desanclar un acceso antiguo de Python).
+- Instalación en un Windows limpio siguiendo el README y prueba completa.
+
+Estos puntos requieren el entorno de destino o intervención del usuario y no
+se consideran aprobados. El README incluye los pasos para realizarlos. No se
+debe optimizar una misma carpeta desde varias instancias simultáneamente.
 
 ## Estado actual relevante
 
@@ -79,9 +110,9 @@ captura ni perder reuniones si falla la conversión.
 6. Actualizar la biblioteca para obtener la duración de MP3 nuevos y WAV
    heredados. Mantener el soporte de WAV para reuniones existentes y reuniones
    cuya conversión haya fallado.
-7. Usar FFmpeg disponible en `PATH` y documentar este requisito en Windows. La
-   aplicación no depende de la optimización para completar la reunión; validar
-   en el empaquetado de distribución si FFmpeg deberá incluirse o instalarse.
+7. Usar FFmpeg instalado por separado y disponible en `PATH`, con `libmp3lame`.
+   La aplicación no depende de la optimización para completar la reunión.
+   La distribución actual es código fuente/entorno virtual, sin FFmpeg incluido.
 
 ### 4. Indicador de aplicación en la barra de tareas de Windows
 

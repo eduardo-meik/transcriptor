@@ -14,6 +14,54 @@ from core.audio_optimizer import optimize_wav_files, read_mp3_duration
 
 
 class AudioOptimizerTests(unittest.TestCase):
+    def test_no_wavs_needs_no_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            with mock.patch("core.audio_optimizer.shutil.which") as which:
+                report = optimize_wav_files(Path(temporary_dir))
+            which.assert_not_called()
+            self.assertEqual(report.converted, ())
+            self.assertEqual(report.warnings, ())
+
+    def test_empty_or_duration_mismatch_output_preserves_source(self):
+        for duration in (None, 4.0):
+            with self.subTest(duration=duration), tempfile.TemporaryDirectory() as temporary_dir:
+                meeting_dir = Path(temporary_dir)
+                wav_path = meeting_dir / "meeting_audio.wav"
+                self._write_wav(wav_path)
+
+                def encode(command, **kwargs):
+                    Path(command[-1]).write_bytes(b"" if duration is None else b"fake MP3")
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                with (
+                    mock.patch("core.audio_optimizer.shutil.which", return_value="ffmpeg"),
+                    mock.patch("core.audio_optimizer.subprocess.run", side_effect=encode),
+                    mock.patch("core.audio_optimizer._validate_mp3", return_value=duration),
+                ):
+                    report = optimize_wav_files(meeting_dir)
+                self.assertTrue(wav_path.exists())
+                self.assertTrue(report.warnings)
+                self.assertFalse((meeting_dir / "meeting_audio.mp3").exists())
+                self.assertFalse((meeting_dir / ".meeting_audio.converting.mp3").exists())
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is not installed")
+    def test_retry_after_missing_ffmpeg_converts_without_changing_documents(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            meeting_dir = Path(temporary_dir)
+            wav_path = meeting_dir / "meeting_audio.wav"
+            self._write_wav(wav_path)
+            documents = ("transcript_raw.md", "meeting_report.md", "meeting_title.txt")
+            for name in documents:
+                (meeting_dir / name).write_text("Original document", encoding="utf-8")
+            with mock.patch("core.audio_optimizer.shutil.which", return_value=None):
+                self.assertTrue(optimize_wav_files(meeting_dir).warnings)
+            self.assertTrue(wav_path.exists())
+            report = optimize_wav_files(meeting_dir)
+            self.assertFalse(report.warnings)
+            self.assertFalse(wav_path.exists())
+            for name in documents:
+                self.assertEqual((meeting_dir / name).read_text(encoding="utf-8"), "Original document")
+
     def test_missing_ffmpeg_preserves_all_wav_files(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             meeting_dir = Path(temporary_dir)

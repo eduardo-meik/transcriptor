@@ -84,6 +84,12 @@ class OperationFailed:
 
 
 @dataclass(frozen=True)
+class AudioOptimizationComplete:
+    output_dir: Path
+    report: AudioOptimizationReport
+
+
+@dataclass(frozen=True)
 class MeetingEntry:
     title: str
     meeting_date: datetime
@@ -95,7 +101,9 @@ class MeetingEntry:
 MEETING_TITLE_FILENAME = "meeting_title.txt"
 
 
-GuiMessage: TypeAlias = RecordingStarted | CaptureSaved | ProcessingPhase | MeetingComplete | OperationFailed
+GuiMessage: TypeAlias = (
+    RecordingStarted | CaptureSaved | ProcessingPhase | MeetingComplete | OperationFailed | AudioOptimizationComplete
+)
 
 
 def format_elapsed(seconds: float) -> str:
@@ -541,6 +549,15 @@ class MeetingControlApp:
             state="disabled",
         )
         self.open_summary_button.pack(side="right", padx=(0, 8))
+        self.optimize_audio_button = ttk.Button(
+            footer,
+            text="Optimizar / Reintentar MP3",
+            command=self._optimize_selected_audio,
+            state="disabled",
+        )
+        self.optimize_audio_button.pack(side="right", padx=(0, 8))
+        self.optimization_label = ttk.Label(container, text="", wraplength=800, foreground="#667085")
+        self.optimization_label.pack(fill="x", pady=(8, 0))
 
     def _refresh_meetings(self) -> None:
         entries = list_meetings(self.config.output_root)
@@ -569,6 +586,7 @@ class MeetingControlApp:
         self.open_summary_button.configure(state="disabled")
         self.copy_transcript_button.configure(state="disabled")
         self.rename_meeting_button.configure(state="disabled")
+        self.optimize_audio_button.configure(state="disabled")
         self.preview_title_label.configure(text="Previsualización de la transcripción")
         self._set_transcript_preview("")
 
@@ -585,6 +603,7 @@ class MeetingControlApp:
             self.open_summary_button.configure(state="disabled")
             self.copy_transcript_button.configure(state="disabled")
             self.rename_meeting_button.configure(state="disabled")
+            self.optimize_audio_button.configure(state="disabled")
             return
         try:
             self._selected_transcript_text = entry.transcript_path.read_text(encoding="utf-8-sig")
@@ -600,6 +619,54 @@ class MeetingControlApp:
         self.open_transcript_button.configure(state="normal")
         self.open_summary_button.configure(state="normal" if entry.summary_path is not None else "disabled")
         self.rename_meeting_button.configure(state="normal")
+        self._update_optimize_button()
+
+    def _update_optimize_button(self) -> None:
+        selection = self.meetings_table.selection()
+        entry = self._meeting_entries.get(selection[0]) if selection else None
+        available = (
+            self._state in {"idle", "ready", "complete", "error"}
+            and entry is not None
+            and any(entry.transcript_path.parent.glob("*.wav"))
+        )
+        self.optimize_audio_button.configure(state="normal" if available else "disabled")
+
+    def _optimize_selected_audio(self) -> None:
+        if self._state not in {"idle", "ready", "complete", "error"}:
+            messagebox.showwarning(
+                "Procesamiento en curso",
+                "Espera a que termine la captura o el procesamiento antes de optimizar audio.",
+                parent=self.root,
+            )
+            return
+        selection = self.meetings_table.selection()
+        entry = self._meeting_entries.get(selection[0]) if selection else None
+        if entry is None:
+            return
+        output_dir = entry.transcript_path.parent
+        if not any(output_dir.glob("*.wav")):
+            self.optimization_label.configure(text="Esta reunión no tiene archivos WAV pendientes.")
+            self._update_optimize_button()
+            return
+        if not messagebox.askyesno(
+            "Optimizar audio",
+            "Se convertirán los WAV a MP3 y se borrará cada WAV solo después de validar su MP3.\n"
+            "No se volverá a transcribir ni generar el resumen. ¿Continuar?",
+            parent=self.root,
+        ):
+            return
+        self.optimization_label.configure(text=f"Optimizando audio de: {entry.title}")
+        self.start_button.configure(state="disabled")
+        self._set_status("OPTIMIZANDO AUDIO", "Convirtiendo los WAV de la reunión seleccionada...", "optimizing")
+        threading.Thread(target=self._optimize_selected_audio_worker, args=(output_dir,), daemon=True).start()
+
+    def _optimize_selected_audio_worker(self, output_dir: Path) -> None:
+        try:
+            report = optimize_wav_files(output_dir)
+        except Exception as exc:
+            logger.exception("Could not optimize meeting audio in %s", output_dir)
+            report = AudioOptimizationReport(converted=(), warnings=(f"No se pudo completar la optimización: {exc}",))
+        self._messages.put(AudioOptimizationComplete(output_dir, report))
 
     def _rename_selected_meeting(self) -> None:
         selection = self.meetings_table.selection()
@@ -778,6 +845,13 @@ class MeetingControlApp:
         return meter, level_label, signal_label
 
     def _refresh_devices(self) -> None:
+        if self._state not in {"idle", "ready", "complete", "error"}:
+            messagebox.showwarning(
+                "Operación en curso",
+                "No se pueden actualizar dispositivos durante la captura o el procesamiento.",
+                parent=self.root,
+            )
+            return
         from core.wasapi_loopback import list_loopback_devices
 
         self.message_label.configure(text="")
@@ -840,6 +914,7 @@ class MeetingControlApp:
         self.phase_label.configure(text=detail)
         self._set_device_controls_enabled(state in {"idle", "ready", "complete", "error"})
         self._sync_recording_popup()
+        self._update_optimize_button()
 
     def _on_root_unmapped(self, event: tk.Event[tk.Misc]) -> None:
         if event.widget is self.root:
@@ -923,6 +998,8 @@ class MeetingControlApp:
         self.summary_check.configure(state="normal" if enabled else "disabled")
 
     def _start(self) -> None:
+        if self._state not in {"idle", "ready", "complete", "error"}:
+            return
         if self.system_combo.get() not in self._loopback_devices:
             messagebox.showerror("Falta la salida de audio", "Selecciona una salida de audio valida.", parent=self.root)
             return
@@ -1071,6 +1148,24 @@ class MeetingControlApp:
                 self._set_status("AUDIO GUARDADO", detail, "transcribing")
             elif isinstance(message, ProcessingPhase):
                 self._set_status(message.title, message.detail, message.state)
+            elif isinstance(message, AudioOptimizationComplete):
+                details = [
+                    f"Carpeta: {message.output_dir}",
+                    f"Archivos convertidos a MP3: {len(message.report.converted)}.",
+                    *message.report.warnings,
+                ]
+                self.optimization_label.configure(text="\n".join(details))
+                self.start_button.configure(
+                    state="normal" if self._loopback_devices and self._microphone_devices else "disabled"
+                )
+                self._refresh_meetings()
+                self._set_status(
+                    "OPTIMIZACIÓN CON ADVERTENCIAS" if message.report.warnings else "AUDIO OPTIMIZADO",
+                    "Consulta el resultado en la pestaña Reuniones.",
+                    "error" if message.report.warnings else "complete",
+                )
+                if message.report.warnings:
+                    messagebox.showwarning("Optimización de audio", "\n".join(details), parent=self.root)
             elif isinstance(message, MeetingComplete):
                 details = [f"Transcripcion: {message.transcript}"]
                 if message.report is not None:

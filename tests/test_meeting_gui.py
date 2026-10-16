@@ -11,7 +11,9 @@ from unittest import mock
 import main
 import meeting_gui
 from core.capture_quality import capture_warnings
+from core.audio_optimizer import AudioOptimizationReport
 from meeting_gui import (
+    AudioOptimizationComplete,
     MeetingControlApp,
     MeetingEntry,
     OperationFailed,
@@ -23,6 +25,174 @@ from meeting_gui import (
 
 
 class MeetingGuiTests(unittest.TestCase):
+    def test_audio_optimization_runs_after_transcription_and_optional_reports(self):
+        for summary_enabled, fail_summary in ((False, False), (True, False), (True, True)):
+            with (
+                self.subTest(summary=summary_enabled, failure=fail_summary),
+                tempfile.TemporaryDirectory() as temporary_dir,
+            ):
+                output_dir = Path(temporary_dir)
+                app = MeetingControlApp.__new__(MeetingControlApp)
+                app.config = mock.Mock()
+                app._output_dir = output_dir
+                app._session_summary_enabled = summary_enabled
+                app._messages = queue.Queue()
+                app._recorder = mock.Mock()
+                app._recorder.session_peaks.return_value = {"system": 0.1, "microphone": 0.1}
+                transcript = mock.Mock(text="Synthetic meeting", markdown_path=output_dir / "transcript_raw.md")
+                order = []
+                transcriber = mock.Mock()
+                transcriber.transcribe_tracks.side_effect = lambda *args, **kwargs: (
+                    order.append("transcribe") or transcript
+                )
+                summarizer = mock.Mock()
+                summarizer.cleanup_transcript.return_value = "Synthetic meeting"
+
+                def summarize(*args):
+                    order.append("summary")
+                    if fail_summary:
+                        raise RuntimeError("summary failed")
+                    return output_dir / "meeting_report.md"
+
+                summarizer.summarize_to_file.side_effect = summarize
+                summarizer.build_meeting_analysis.side_effect = lambda text: order.append("analysis") or "# Analysis"
+                report = AudioOptimizationReport(converted=(), warnings=())
+                with (
+                    mock.patch("meeting_gui.TranscriptionConfig"),
+                    mock.patch("meeting_gui.SummaryConfig"),
+                    mock.patch("meeting_gui.FasterWhisperTranscriber", return_value=transcriber),
+                    mock.patch("meeting_gui.MeetingSummarizer", return_value=summarizer),
+                    mock.patch.object(
+                        app, "_optimize_audio_after_processing",
+                        side_effect=lambda directory: order.append("optimize") or report,
+                    ),
+                    mock.patch("meeting_gui.logger.exception"),
+                ):
+                    app._process_recording_worker()
+                expected = ["transcribe"]
+                if summary_enabled:
+                    expected.append("summary")
+                    if not fail_summary:
+                        expected.append("analysis")
+                self.assertEqual(order, [*expected, "optimize"])
+                messages = list(app._messages.queue)
+                self.assertIsInstance(messages[-1], OperationFailed if fail_summary else meeting_gui.MeetingComplete)
+
+    def _optimization_app(self, meeting_dir: Path) -> MeetingControlApp:
+        app = MeetingControlApp.__new__(MeetingControlApp)
+        app.root = mock.Mock()
+        app._state = "ready"
+        app._messages = queue.Queue()
+        app._loopback_devices = {"system": 1}
+        app._microphone_devices = {"mic": 2}
+        app.meetings_table = mock.Mock()
+        app.meetings_table.selection.return_value = ("0",)
+        app._meeting_entries = {
+            "0": MeetingEntry("Reunión", datetime(2026, 1, 1), 1, meeting_dir / "transcript_raw.md", None)
+        }
+        app.optimize_audio_button = mock.Mock()
+        app.optimization_label = mock.Mock()
+        app.start_button = mock.Mock()
+        app._set_status = mock.Mock()
+        return app
+
+    def test_manual_optimization_starts_a_worker_only_after_confirmation(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            meeting_dir = Path(temporary_dir)
+            self._write_wav(meeting_dir / "meeting_audio.wav", 1)
+            app = self._optimization_app(meeting_dir)
+            with (
+                mock.patch("meeting_gui.messagebox.askyesno", return_value=True),
+                mock.patch("meeting_gui.threading.Thread") as thread,
+            ):
+                app._optimize_selected_audio()
+            thread.assert_called_once_with(
+                target=app._optimize_selected_audio_worker, args=(meeting_dir,), daemon=True
+            )
+            thread.return_value.start.assert_called_once()
+            app.start_button.configure.assert_called_once_with(state="disabled")
+
+    def test_manual_optimization_cancellation_does_not_start_worker(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            meeting_dir = Path(temporary_dir)
+            self._write_wav(meeting_dir / "meeting_audio.wav", 1)
+            app = self._optimization_app(meeting_dir)
+            with (
+                mock.patch("meeting_gui.messagebox.askyesno", return_value=False),
+                mock.patch("meeting_gui.threading.Thread") as thread,
+            ):
+                app._optimize_selected_audio()
+            thread.assert_not_called()
+            app.start_button.configure.assert_not_called()
+
+    def test_manual_optimization_is_blocked_during_capture_and_processing(self):
+        for state in ("starting", "recording", "stopping", "transcribing", "summarizing", "optimizing"):
+            with self.subTest(state=state):
+                app = self._optimization_app(Path("unused"))
+                app._state = state
+                with (
+                    mock.patch("meeting_gui.messagebox.showwarning") as warning,
+                    mock.patch("meeting_gui.threading.Thread") as thread,
+                ):
+                    app._optimize_selected_audio()
+                    app._start()
+                    app._refresh_devices()
+                self.assertEqual(warning.call_count, 2)
+                thread.assert_not_called()
+
+    def test_optimize_button_requires_selection_wav_and_idle_state(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            meeting_dir = Path(temporary_dir)
+            app = self._optimization_app(meeting_dir)
+            app._update_optimize_button()
+            app.optimize_audio_button.configure.assert_called_with(state="disabled")
+            self._write_wav(meeting_dir / "meeting_audio.wav", 1)
+            app._update_optimize_button()
+            app.optimize_audio_button.configure.assert_called_with(state="normal")
+            app._state = "recording"
+            app._update_optimize_button()
+            app.optimize_audio_button.configure.assert_called_with(state="disabled")
+            app._state = "ready"
+            app.meetings_table.selection.return_value = ()
+            app._update_optimize_button()
+            app.optimize_audio_button.configure.assert_called_with(state="disabled")
+
+    def test_manual_worker_only_optimizes_audio_and_posts_result(self):
+        app = self._optimization_app(Path("unused"))
+        report = AudioOptimizationReport(converted=(), warnings=("FFmpeg no disponible",))
+        with mock.patch("meeting_gui.optimize_wav_files", return_value=report) as optimize:
+            app._optimize_selected_audio_worker(Path("unused"))
+        optimize.assert_called_once_with(Path("unused"))
+        self.assertEqual(app._messages.get_nowait(), AudioOptimizationComplete(Path("unused"), report))
+        app.root.assert_not_called()
+        app.optimization_label.configure.assert_not_called()
+
+    def test_manual_worker_exception_is_reported_instead_of_staying_busy(self):
+        app = self._optimization_app(Path("unused"))
+        with (
+            mock.patch("meeting_gui.optimize_wav_files", side_effect=OSError("access denied")),
+            self.assertLogs("meeting_gui", level="ERROR"),
+        ):
+            app._optimize_selected_audio_worker(Path("unused"))
+        result = app._messages.get_nowait()
+        self.assertIsInstance(result, AudioOptimizationComplete)
+        self.assertIn("access denied", result.report.warnings[0])
+
+    def test_manual_optimization_completion_restores_controls_and_reports_warnings(self):
+        for warnings in ((), ("Se conserva el WAV",)):
+            with self.subTest(warnings=warnings):
+                app = self._optimization_app(Path("unused"))
+                app._messages.put(AudioOptimizationComplete(
+                    Path("unused"), AudioOptimizationReport(converted=(), warnings=warnings)
+                ))
+                app._refresh_meetings = mock.Mock()
+                with mock.patch("meeting_gui.messagebox.showwarning") as warning:
+                    app._poll_messages()
+                app._refresh_meetings.assert_called_once()
+                app.start_button.configure.assert_called_once_with(state="normal")
+                self.assertEqual(warning.call_count, bool(warnings))
+                self.assertEqual(app._set_status.call_args.args[2], "error" if warnings else "complete")
+
     def test_windows_identity_is_set_before_creating_tk(self):
         calls = mock.Mock()
         config = mock.Mock()

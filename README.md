@@ -21,6 +21,8 @@ The window lets you choose the WASAPI output and microphone, start and stop reco
 
 The **Reuniones** tab lists completed meetings with a locally derived title, date, and recorded audio duration. Select a meeting and choose **Cambiar nombre** to set a manual title; the override is saved in `meeting_title.txt` inside that meeting's output folder and remains after restarting the app. Otherwise, titles are taken from the transcript locally, without another AI request. Select a meeting to preview its `transcript_raw.md` file and copy its contents; use **Abrir archivo MD** to open it externally. **Ver resumen** opens `meeting_report.md` when one was generated. Use **Actualizar** to refresh the list.
 
+To retry storage optimization after fixing FFmpeg, select a meeting with remaining WAV files and click **Optimizar / Reintentar MP3**. Confirm the conversion; it runs in the background without repeating transcription or summaries. The result and any warnings appear in the library. Recording, device refresh, and application exit are blocked while optimization runs. The action is unavailable during recording or post-processing. Do not optimize the same meeting from multiple app instances.
+
 On Windows, a desktop shortcut can launch the window directly. It should target the environment's `pythonw.exe`, use `main.py --gui` as its arguments, and set this project directory as its working directory.
 Set the shortcut icon to this project's `icon.ico`. The GUI sets its own Windows application identity before creating any windows and uses `icon.ico` as the default window icon, so its running taskbar button is not grouped with Python. Restart the app after updating; an old pinned Python shortcut may need to be unpinned and replaced with the app's shortcut.
 
@@ -31,6 +33,47 @@ Install dependencies:
 ```bash
 pip install -r requirements.txt
 ```
+
+#### FFmpeg on Windows
+
+The supported setup uses a separately installed FFmpeg, not a bundled executable.
+Install a build with `libmp3lame` using PowerShell:
+
+```powershell
+winget install --id Gyan.FFmpeg --exact
+```
+
+Open a new terminal (and restart the app) so the updated `PATH` is inherited, then verify:
+
+```powershell
+ffmpeg -version
+ffmpeg -hide_banner -encoders | Select-String libmp3lame
+```
+
+PyAV (`av`, installed with the Python requirements) validates MP3 output but does
+not replace the FFmpeg executable. Missing FFmpeg or codec support leaves the WAV
+intact and reports a warning. Install/fix FFmpeg and use **Optimizar / Reintentar MP3**
+to retry. These instructions describe the source/virtual-environment deployment;
+an installer or standalone EXE is not provided.
+
+#### Manual acceptance check on the target Windows computer
+
+1. Launch from the desktop shortcut after fully closing the previous instance.
+   Check the taskbar icon, minimize/restore, and the Windows running indicator.
+2. In a Teams test call, select the same output device in Teams and the assistant.
+   Verify both audio meters respond; record 30–60 seconds with participant consent.
+3. Minimize and restore several times: the compact timer must appear only during
+   recording and disappear on restore/stop.
+4. Stop and check transcription, optional report, MP3 playback, and library duration.
+   WAV removal must occur only after processing finishes and MP3 validation succeeds.
+5. Repeat with summaries disabled. For the missing-FFmpeg scenario, use a test
+   environment without FFmpeg: verify the warning and WAV retention, then install
+   FFmpeg and retry from the library without changing the transcript/report.
+6. On a clean Windows installation, repeat setup and these checks. Automated tests
+   use synthetic audio and mocked transcription/providers; they do not certify a
+   live Teams call, a clean installation, or the visible Explorer taskbar.
+
+#### Transcription and summaries
 
 For NVIDIA/CUDA acceleration, install a PyTorch/CUDA stack compatible with your driver and GPU before using `faster-whisper`. The app defaults to `device="cuda"` and `compute_type="float16"`, with CPU fallback enabled through configuration.
 

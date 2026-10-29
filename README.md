@@ -7,7 +7,71 @@ This workspace now contains two related workflows:
 
 ## Meeting Assistant
 
-The meeting assistant records Windows system audio through an available loopback/stereo-mix capture device and records your microphone as a second stream. When stopped, it mixes both sources into a 16 kHz mono WAV file, transcribes it locally with `faster-whisper`, and can optionally generate a Markdown report through Anthropic or Google GenAI.
+The meeting assistant records Windows system audio through an available loopback/stereo-mix capture device and records your microphone as a second stream. When stopped, it mixes both sources into a 16 kHz mono WAV file, transcribes it locally with `faster-whisper`, and can optionally generate a Markdown report through OpenRouter. Only after transcription and report generation finish, the app converts every WAV in the meeting folder to MP3 for storage. It validates each MP3 before removing its WAV source; if conversion or validation fails, the WAV is kept and the app reports a warning.
+
+### Desktop control panel
+
+Run the meeting assistant with a desktop window:
+
+```bash
+python main.py --gui
+```
+
+The window lets you choose the WASAPI output and microphone, start and stop recording, and monitor each source's live audio level and meeting duration. It reports when a source is silent or unusually quiet. The interface uses a light palette and Segoe UI. When minimized during a recording, a small status window shows the elapsed time and can restore the main window. Transcription and the optional summary/analysis start after recording stops; transcription is not live. The summary checkbox is enabled by default and uses the provider configured in `.env`.
+
+WASAPI device indexes can change when audio devices connect or disconnect. At
+recording start, the app resolves the selected output again by its full name
+using the same audio engine that opens the stream. If that output has disappeared
+or cannot be identified uniquely, recording fails explicitly instead of switching
+to another output. Click **Actualizar dispositivos**, select the output used by
+Teams and your microphone, then retry.
+
+If an audio device disconnects or a stream fails during shutdown, the app attempts
+to close every capture source and finalize both raw WAV files before reporting
+the error or attempting MP3 optimization. Captured audio may be incomplete; a
+failed capture is not presented as a completed meeting. A loopback read failure
+is logged and reported when recording stops. No missing audio is reconstructed.
+
+The **Reuniones** tab lists completed meetings and saved recordings awaiting
+transcription, with their title, date, and recorded audio duration. Pending
+recordings show **Pendiente** in the transcription column and use the folder name
+until a transcript or manual title exists. Without mixed audio, duration is the
+longest available source track, not a guarantee that every source was captured
+for that long. Select a meeting and choose **Cambiar nombre** to set a manual
+title; the override is saved in `meeting_title.txt` inside that meeting's output
+folder and remains after restarting the app. Otherwise, titles are taken from
+the transcript locally, without another AI request. Select a meeting to preview
+its `transcript_raw.md` file and copy its contents; use **Abrir archivo MD** to open
+it externally. **Ver resumen** opens `meeting_report.md` when one was generated.
+Use **Actualizar** to refresh the list.
+
+#### Recovering a recording without a transcript
+
+1. Open **Reuniones**, click **Actualizar**, and select a **Pendiente** recording.
+2. Click **Transcribir grabación** and confirm the listed audio files.
+3. Wait for local processing to finish. The library refreshes and opens the
+   transcript preview; `transcript_raw.txt`, `transcript_raw.md`, and
+   `transcript_segments.md` are saved in the original meeting folder.
+
+Recovery uses the configured Whisper model, language, GPU/CPU fallback, glossary,
+and participant diarization settings. A microphone-only recording is transcribed
+as **Yo** without participant diarization. It prefers separate microphone/system
+tracks (WAV, or MP3 when WAV is absent), avoiding duplicate derived system tracks;
+if only `meeting_audio.wav` or `meeting_audio.mp3` exists, it uses that mix.
+Only captured audio can be recovered; interrupted recordings can be incomplete.
+Recovery does not record again, generate summaries, call the summary provider,
+optimize audio, or delete/replace original audio. Existing Markdown transcripts
+are not overwritten. If processing fails, the error is shown and the recording
+can be selected again for a retry.
+
+Recording, audio optimization, device refresh, another transcription, and app
+exit are blocked during processing. Do not process or modify the same meeting
+from another app instance at the same time.
+
+To retry storage optimization after fixing FFmpeg, select a meeting with remaining WAV files and click **Optimizar / Reintentar MP3**. Confirm the conversion; it runs in the background without repeating transcription or summaries. The result and any warnings appear in the library. Recording, device refresh, and application exit are blocked while optimization runs. The action is unavailable during recording or post-processing. Do not optimize the same meeting from multiple app instances.
+
+On Windows, a desktop shortcut can launch the window directly. It should target the environment's `pythonw.exe`, use `main.py --gui` as its arguments, and set this project directory as its working directory.
+Set the shortcut icon to this project's `icon.ico`. The GUI sets its own Windows application identity before creating any windows and uses `icon.ico` as the default window icon, so its running taskbar button is not grouped with Python. Restart the app after updating; an old pinned Python shortcut may need to be unpinned and replaced with the app's shortcut.
 
 ### Meeting Assistant Setup
 
@@ -17,26 +81,111 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-For NVIDIA/CUDA acceleration, install a PyTorch/CUDA stack compatible with your driver and GPU before using `faster-whisper`. The app defaults to `device="cuda"` and `compute_type="float16"`, with CPU fallback enabled through configuration.
+#### FFmpeg on Windows
 
-Create a `.env` file only if you want API-based summaries:
+The supported setup uses a separately installed FFmpeg, not a bundled executable.
+Install a build with `libmp3lame` using PowerShell:
+
+```powershell
+winget install --id Gyan.FFmpeg --exact
+```
+
+Open a new terminal (and restart the app) so the updated `PATH` is inherited, then verify:
+
+```powershell
+ffmpeg -version
+ffmpeg -hide_banner -encoders | Select-String libmp3lame
+```
+
+PyAV (`av`, installed with the Python requirements) validates MP3 output but does
+not replace the FFmpeg executable. Missing FFmpeg or codec support leaves the WAV
+intact and reports a warning. Install/fix FFmpeg and use **Optimizar / Reintentar MP3**
+to retry. These instructions describe the source/virtual-environment deployment;
+an installer or standalone EXE is not provided.
+
+#### Manual acceptance check on the target Windows computer
+
+1. Launch from the desktop shortcut after fully closing the previous instance.
+   Check the taskbar icon, minimize/restore, and the Windows running indicator.
+2. In a Teams test call, select the same output device in Teams and the assistant.
+   Verify both audio meters respond; record 30–60 seconds with participant consent.
+3. Minimize and restore several times: the compact timer must appear only during
+   recording and disappear on restore/stop.
+4. Stop and check transcription, optional report, MP3 playback, and library duration.
+   WAV removal must occur only after processing finishes and MP3 validation succeeds.
+5. Repeat with summaries disabled. For the missing-FFmpeg scenario, use a test
+   environment without FFmpeg: verify the warning and WAV retention, then install
+   FFmpeg and retry from the library without changing the transcript/report.
+6. On a clean Windows installation, repeat setup and these checks. Automated tests
+   use synthetic audio and mocked transcription/providers; they do not certify a
+   live Teams call, a clean installation, or the visible Explorer taskbar.
+
+#### Transcription and summaries
+
+For NVIDIA/CUDA acceleration, install a PyTorch/CUDA stack compatible with your driver and GPU before using `faster-whisper`. The app defaults to `device="cuda"` and `compute_type="float16"`, with CPU fallback enabled through configuration. If WhisperX/diarization fails because CUDA is unavailable (for example, `Torch not compiled with CUDA enabled`), the app retries once on CPU with `int8` when `WHISPER_ALLOW_CPU_FALLBACK=true`.
+
+Copy `.env.example` to `.env` and add your OpenRouter key to enable summaries:
 
 ```env
-SUMMARY_PROVIDER=anthropic
-ANTHROPIC_API_KEY=your_key_here
-# or
-# SUMMARY_PROVIDER=google
-# GOOGLE_API_KEY=your_key_here
+SUMMARY_PROVIDER=openrouter
+OPENROUTER_API_KEY=your_openrouter_key_here
+OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b
 
 WHISPER_MODEL=large-v3
 WHISPER_DEVICE=cuda
 WHISPER_COMPUTE_TYPE=float16
 WHISPER_ALLOW_CPU_FALLBACK=true
+WHISPER_ENABLE_DIARIZATION=true
 MEIK_LANGUAGE=es
 HF_HUB_DISABLE_SYMLINKS_WARNING=1
-# Optional, only for higher Hugging Face download limits:
+# Required for diarization: accept the pyannote/speaker-diarization-3.1,
+# pyannote/segmentation-3.0, and pyannote/speaker-diarization-community-1
+# model terms on Hugging Face and create a read token:
 # HF_TOKEN=your_huggingface_token_here
 ```
+
+The desktop assistant diarizes remote voices in the system-audio track and
+keeps microphone speech labeled as **Yo**. It assigns temporary labels such as
+**Participante 1** and **Participante 2** for each meeting; these are not
+real-world identity recognition and are not remembered across meetings.
+WhisperX diarization requires `HF_TOKEN` with access to the
+`pyannote/speaker-diarization-3.1`, `pyannote/segmentation-3.0`, and
+`pyannote/speaker-diarization-community-1` models. The last model is also
+requested by the current `pyannote.audio` dependency. If you do not want
+diarization, set `WHISPER_ENABLE_DIARIZATION=false`. Restart the app after
+changing `.env`.
+
+Recording and transcription work without an OpenRouter key. Only the optional summary and meeting analysis send transcript text to OpenRouter. To avoid external processing, uncheck the summary option in the desktop panel or pass `--no-summary` in CLI mode.
+
+OpenRouter requests disable optional model reasoning so the output budget is used
+for report text. Fragment extraction allows 1200 output tokens, final reports and
+analyses 4096, and optional cleanup 2048. If a provider returns
+`finish_reason=length`, even with nonempty text, the app discards that incomplete
+response, logs a warning and retries the same request once with four times the
+original token limit (at least 4096). If it is still truncated, generation fails
+explicitly without writing/replacing the report. Truncated intermediate fragments
+are never passed to the final report. This retry can increase API usage/cost.
+Internal reasoning is never used as a substitute for a report.
+Other empty responses are not retried. If generation still fails, the error
+includes the model, finish reason, and available output/reasoning token counts;
+provider errors returned inside HTTP 200 responses are also reported explicitly.
+Restart the desktop app after updating to load these changes.
+
+OpenRouter receives the actual contents of `whisper_glossary.txt` for extraction,
+reports, analysis, comparisons, and optional cleanup, using the same
+`WHISPER_GLOSSARY` / `WHISPER_GLOSSARY_PATH` overrides as transcription.
+It is instructed to use canonical spellings only when the context supports the
+same term, leave ambiguous names uncertain, and distinguish explicit commitments
+from suggestions. This guides generation; it is not a guarantee of factual
+accuracy. Existing raw transcripts and previously generated reports are not
+automatically corrected: regenerate reports to apply the glossary.
+For deterministic spelling corrections, glossary lines can use
+`Canonical name | incorrect variant, another variant` (for example,
+`Aquabim | Aquavim`). Whisper receives only canonical names. OpenRouter normalizes
+these explicit aliases case-insensitively at whole-term boundaries before requests
+and after responses, without modifying the raw transcript. No fuzzy replacements
+or company/acronym equivalences are inferred. `WHISPER_GLOSSARY` overrides the file
+with plain prompt text and does not load its alias mappings.
 
 The first transcription may download the `faster-whisper` model from Hugging Face. An unauthenticated HF Hub warning is normal; configure `HF_TOKEN` only if downloads are rate-limited or slow. The Windows symlink cache warning is harmless and disabled by default in the app.
 
@@ -66,23 +215,23 @@ Validate selected devices without starting a recording:
 python main.py --system-device 20 --mic-device 14 --check-devices
 ```
 
-Run full recording, transcription, and summary:
+Run full recording, transcription, and OpenRouter summary:
 
 ```bash
-python main.py --provider anthropic
+python main.py --provider openrouter
 ```
 
 Outputs are saved under `outputs/<timestamp>/`:
 
-- `meeting_audio.wav`
-- `system_raw.wav`
-- `microphone_raw.wav`
+- MP3 equivalents of `meeting_audio.wav`, `microphone_raw.wav`, and captured system-loopback WAVs after successful optimization
 - `transcript_raw.txt`
 - `transcript_raw.md`
 - `transcript_segments.md`
 - `meeting_report.md` when summarization is enabled
 
-> Privacy note: transcription is local. Summarization through Anthropic or Google sends transcript text to an external API, so use `--no-summary` for fully local processing.
+The app needs the FFmpeg command-line tool with `libmp3lame` available on `PATH` for WAV-to-MP3 storage optimization. If it is unavailable or conversion fails, processing results remain usable and the original WAV files are retained.
+
+> Privacy note: transcription is local. Summarization sends transcript text to the configured external provider (OpenRouter by default); use `--no-summary` for fully local processing.
 
 ---
 

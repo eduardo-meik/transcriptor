@@ -10,12 +10,19 @@ from typing import Literal
 from dotenv import load_dotenv
 
 
-SummaryProvider = Literal["anthropic", "google"]
+SummaryProvider = Literal["openrouter", "anthropic", "google", "lmstudio"]
 
-DEFAULT_WHISPER_GLOSSARY_PATH = Path(__file__).resolve().parent.parent / "whisper_glossary.txt"
+DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_WHISPER_GLOSSARY_PATH = PROJECT_ROOT / "whisper_glossary.txt"
 
 
 def _load_whisper_glossary() -> str:
+    return _load_whisper_glossary_data()[0]
+
+
+def _load_whisper_glossary_data() -> tuple[str, dict[str, str]]:
     """Return the central glossary to improve transcription quality.
 
     Priority order:
@@ -26,7 +33,7 @@ def _load_whisper_glossary() -> str:
 
     override = os.getenv("WHISPER_GLOSSARY")
     if override and override.strip():
-        return override.strip()
+        return override.strip(), {}
 
     glossary_path = os.getenv("WHISPER_GLOSSARY_PATH")
     if glossary_path:
@@ -35,18 +42,33 @@ def _load_whisper_glossary() -> str:
         path = DEFAULT_WHISPER_GLOSSARY_PATH
 
     if path.exists():
-        terms = []
+        terms: list[str] = []
+        aliases: dict[str, str] = {}
         for raw_line in path.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue
-            terms.append(line)
+            canonical, separator, variants = line.partition("|")
+            canonical = canonical.strip()
+            if not canonical:
+                raise ValueError(f"Empty canonical glossary term in {path}: {line}")
+            terms.append(canonical)
+            if separator:
+                for variant in variants.split(","):
+                    variant = variant.strip()
+                    if not variant:
+                        raise ValueError(f"Empty glossary alias in {path}: {line}")
+                    key = variant.casefold()
+                    if key in aliases and aliases[key] != canonical:
+                        raise ValueError(f"Conflicting glossary alias in {path}: {variant}")
+                    aliases[key] = canonical
         if terms:
-            return ", ".join(terms) + "."
+            return ", ".join(terms) + ".", aliases
 
     return (
         "Reunión técnica: Kubernetes, Docker, AWS, GCP, microservicios, API, backend, frontend, "
-        "pull request, merge, sprint, deploy, CI/CD, refactor, observabilidad, log, tracing."
+        "pull request, merge, sprint, deploy, CI/CD, refactor, observabilidad, log, tracing.",
+        {},
     )
 
 
@@ -54,7 +76,7 @@ def _load_whisper_glossary() -> str:
 class AppConfig:
     """Runtime configuration loaded from environment variables."""
 
-    output_root: Path = Path("outputs")
+    output_root: Path = PROJECT_ROOT / "outputs"
     sample_rate: int = 16_000
     channels: int = 1
     language: str = "es"
@@ -63,10 +85,11 @@ class AppConfig:
     whisper_compute_type: str = "float16"
     allow_cpu_fallback: bool = True
     initial_prompt: str | None = _load_whisper_glossary()
-    enable_diarization: bool = False
-    summary_provider: SummaryProvider = "anthropic"
+    enable_diarization: bool = True
+    summary_provider: SummaryProvider = "openrouter"
     anthropic_model: str = "claude-3-5-sonnet-latest"
     google_model: str = "gemini-1.5-pro"
+    openrouter_model: str = DEFAULT_OPENROUTER_MODEL
 
 
 def load_config() -> AppConfig:
@@ -75,8 +98,12 @@ def load_config() -> AppConfig:
     load_dotenv()
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     prompt = os.getenv("WHISPER_INITIAL_PROMPT") or _load_whisper_glossary()
+    # Resolve the output root against the project so results do not land in
+    # whatever directory the command happened to be launched from.
+    output_root_env = os.getenv("MEIK_OUTPUT_ROOT")
+    output_root = Path(output_root_env).expanduser() if output_root_env else PROJECT_ROOT / "outputs"
     return AppConfig(
-        output_root=Path(os.getenv("MEIK_OUTPUT_ROOT", "outputs")),
+        output_root=output_root,
         sample_rate=int(os.getenv("MEIK_SAMPLE_RATE", "16000")),
         channels=int(os.getenv("MEIK_CHANNELS", "1")),
         language=os.getenv("MEIK_LANGUAGE", "es"),
@@ -86,9 +113,10 @@ def load_config() -> AppConfig:
         allow_cpu_fallback=os.getenv("WHISPER_ALLOW_CPU_FALLBACK", "true").lower()
         in {"1", "true", "yes", "y"},
         initial_prompt=prompt,
-        enable_diarization=os.getenv("WHISPER_ENABLE_DIARIZATION", "false").lower()
+        enable_diarization=os.getenv("WHISPER_ENABLE_DIARIZATION", "true").lower()
         in {"1", "true", "yes", "y"},
-        summary_provider=os.getenv("SUMMARY_PROVIDER", "anthropic"),  # type: ignore[arg-type]
+        summary_provider=os.getenv("SUMMARY_PROVIDER", "openrouter"),  # type: ignore[arg-type]
         anthropic_model=os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-latest"),
         google_model=os.getenv("GOOGLE_MODEL", "gemini-1.5-pro"),
+        openrouter_model=os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL),
     )

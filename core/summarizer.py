@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeGuard
 
 import requests
+
+from core.config import _load_whisper_glossary_data
+
+
+logger = logging.getLogger(__name__)
 
 
 class SummaryError(RuntimeError):
     """Raised when a meeting summary cannot be generated."""
+
+
+def _is_response_object(value: object) -> TypeGuard[dict[str, Any]]:
+    return isinstance(value, dict)
 
 
 class _Provider(Protocol):
@@ -105,6 +116,24 @@ class MeetingSummarizer:
 class _OpenRouterProvider:
     def __init__(self, model: str) -> None:
         self.model = model
+        try:
+            self.glossary, self.aliases = _load_whisper_glossary_data()
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise SummaryError(f"Cannot load the summary glossary: {exc}") from exc
+        self._alias_pattern = (
+            re.compile(
+                r"(?<!\w)(?:"
+                + "|".join(re.escape(alias) for alias in sorted(self.aliases, key=len, reverse=True))
+                + r")(?!\w)",
+                re.IGNORECASE,
+            )
+            if self.aliases else None
+        )
+
+    def _normalize_terms(self, text: str) -> str:
+        if self._alias_pattern is None:
+            return text
+        return self._alias_pattern.sub(lambda match: self.aliases[match.group().casefold()], text)
 
     def summarize(self, transcript: str, task: str = "summary", meeting_type: str = "technical", **_: Any) -> str:
         chunks = _split_transcript(transcript, max_characters=4_000)
@@ -112,9 +141,11 @@ class _OpenRouterProvider:
             transcript = "\n\n".join(
                 self._chat(
                     _SYSTEM_PROMPT,
-                    "Extrae solo hechos, decisiones, tareas, responsables y riesgos del siguiente fragmento:\n\n" + chunk,
+                    "Extrae de forma concisa solo hechos, decisiones, tareas, responsables y riesgos "
+                    "explícitos del siguiente fragmento. Distingue propuestas de acuerdos. "
+                    "No añadas recomendaciones ni asignes responsables o plazos no indicados:\n\n" + chunk,
                     temperature=0.1,
-                    max_tokens=600,
+                    max_tokens=1200,
                 )
                 for chunk in chunks
             )
@@ -122,7 +153,7 @@ class _OpenRouterProvider:
             _SYSTEM_PROMPT,
             _build_user_prompt(transcript, task=task, meeting_type=meeting_type),
             temperature=0.2,
-            max_tokens=1500,
+            max_tokens=4096,
         )
 
     def cleanup(self, transcript: str) -> str:
@@ -135,7 +166,7 @@ class _OpenRouterProvider:
                 "ambigüedades.",
                 chunk,
                 temperature=0.1,
-                max_tokens=1000,
+                max_tokens=2048,
             )
             for chunk in _split_transcript(transcript)
         )
@@ -145,39 +176,110 @@ class _OpenRouterProvider:
         if not api_key:
             raise SummaryError("OPENROUTER_API_KEY is not configured.")
 
-        payload: dict[str, str | float | int | list[dict[str, str]]] = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        try:
-            response = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=600,
-            )
-        except requests.RequestException as exc:
-            raise SummaryError(f"OpenRouter request failed: {exc}") from exc
-        if response.status_code >= 400:
-            raise SummaryError(f"OpenRouter request failed: {response.status_code} - {response.text[:400]}")
+        user_prompt = self._normalize_terms(user_prompt)
+        system_prompt += (
+            "\n\nGlosario de referencia (contenido real del diccionario):\n"
+            f"{self.glossary}\n\n"
+            "Usa la grafía del glosario para variantes de transcripción cuando el contexto "
+            "identifique claramente el mismo término. No inventes equivalencias para siglas, empresas o personas "
+            "ambiguas; indícalas como inciertas. El glosario no demuestra que un tema se haya tratado. "
+            "Respeta el tema real de la reunión, aunque no sea técnico. "
+            "Separa hechos y compromisos explícitos de sugerencias propias. "
+            "No conviertas propuestas en acuerdos ni deduzcas responsables o fechas. "
+            "Marca datos no especificados como 'No indicado'. Las recomendaciones deben "
+            "identificarse como sugerencias, no como tareas acordadas. Sé conciso y completa "
+            "todas las secciones solicitadas."
+        )
+        retry_budget = max(4096, max_tokens * 4)
+        for attempt in range(2):
+            payload: dict[str, str | float | int | list[dict[str, str]] | dict[str, bool]] = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": temperature,
+                "max_tokens": max_tokens if attempt == 0 else retry_budget,
+                # Reasoning can consume the entire output budget before any report text.
+                "reasoning": {"enabled": False},
+            }
+            try:
+                response = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=600,
+                )
+            except requests.RequestException as exc:
+                raise SummaryError(f"OpenRouter request failed: {exc}") from exc
+            if response.status_code >= 400:
+                raise SummaryError(f"OpenRouter request failed: {response.status_code} - {response.text[:400]}")
 
-        try:
-            response.encoding = "utf-8"
-            body = response.json()
-            content = body["choices"][0]["message"]["content"]
-            if not isinstance(content, str) or not content.strip():
-                raise SummaryError("OpenRouter returned an empty summary.")
-            return content.strip()
-        except (ValueError, KeyError, TypeError, IndexError) as exc:
-            raise SummaryError("OpenRouter returned an unexpected response.") from exc
+            try:
+                response.encoding = "utf-8"
+                body: object = response.json()
+                if not _is_response_object(body):
+                    raise SummaryError("OpenRouter returned an unexpected response.")
+                choice: object = None
+                error: object = body.get("error")
+                if not error:
+                    choice = body["choices"][0]
+                    if not _is_response_object(choice):
+                        raise SummaryError("OpenRouter returned an unexpected response.")
+                    error = choice.get("error")
+                if error:
+                    if _is_response_object(error):
+                        raise SummaryError(
+                            f"OpenRouter generation failed: {error.get('code', 'unknown')} - "
+                            f"{str(error.get('message', 'Unknown provider error'))[:400]}"
+                        )
+                    raise SummaryError(f"OpenRouter generation failed: {str(error)[:400]}")
+                if not _is_response_object(choice):
+                    raise SummaryError("OpenRouter returned an unexpected response.")
+                message: object = choice["message"]
+                if not _is_response_object(message):
+                    raise SummaryError("OpenRouter returned an unexpected response.")
+                content: object = message["content"]
+                if content is not None and not isinstance(content, str):
+                    raise SummaryError("OpenRouter returned an unexpected response.")
+            except (ValueError, KeyError, TypeError, IndexError) as exc:
+                raise SummaryError("OpenRouter returned an unexpected response.") from exc
+
+            finish_reason = choice.get("finish_reason", "unknown")
+            usage_value: object = body.get("usage")
+            usage = usage_value if _is_response_object(usage_value) else {}
+            details_value: object = usage.get("completion_tokens_details")
+            details = details_value if _is_response_object(details_value) else {}
+            diagnostic = (
+                f"model={self.model}, finish_reason={finish_reason}, "
+                f"completion_tokens={usage.get('completion_tokens', 'unknown')}, "
+                f"reasoning_tokens={details.get('reasoning_tokens', 'unknown')}"
+            )
+            if finish_reason == "length" and attempt == 0:
+                logger.warning(
+                    "OpenRouter reached the token limit (%s); discarding incomplete output "
+                    "and retrying once with max_tokens=%d.",
+                    diagnostic,
+                    retry_budget,
+                )
+                continue
+            if finish_reason == "length":
+                raise SummaryError(
+                    f"OpenRouter reached the token limit after retry ({diagnostic}). "
+                    "Incomplete output was not saved; use a shorter transcript or a model "
+                    "that can complete the report within the output budget."
+                )
+            if finish_reason in {"content_filter", "error"}:
+                raise SummaryError(f"OpenRouter generation did not complete ({diagnostic}).")
+            if content and content.strip():
+                return self._normalize_terms(content.strip())
+            hint = "The provider produced no report text; check the model or provider status."
+            raise SummaryError(f"OpenRouter returned an empty summary ({diagnostic}). {hint}")
+
+        raise SummaryError("OpenRouter summary attempts exhausted.")
 
 
 class _AnthropicProvider:

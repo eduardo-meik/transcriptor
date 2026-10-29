@@ -19,6 +19,10 @@ DEFAULT_WHISPER_GLOSSARY_PATH = PROJECT_ROOT / "whisper_glossary.txt"
 
 
 def _load_whisper_glossary() -> str:
+    return _load_whisper_glossary_data()[0]
+
+
+def _load_whisper_glossary_data() -> tuple[str, dict[str, str]]:
     """Return the central glossary to improve transcription quality.
 
     Priority order:
@@ -29,7 +33,7 @@ def _load_whisper_glossary() -> str:
 
     override = os.getenv("WHISPER_GLOSSARY")
     if override and override.strip():
-        return override.strip()
+        return override.strip(), {}
 
     glossary_path = os.getenv("WHISPER_GLOSSARY_PATH")
     if glossary_path:
@@ -39,17 +43,32 @@ def _load_whisper_glossary() -> str:
 
     if path.exists():
         terms: list[str] = []
+        aliases: dict[str, str] = {}
         for raw_line in path.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue
-            terms.append(line)
+            canonical, separator, variants = line.partition("|")
+            canonical = canonical.strip()
+            if not canonical:
+                raise ValueError(f"Empty canonical glossary term in {path}: {line}")
+            terms.append(canonical)
+            if separator:
+                for variant in variants.split(","):
+                    variant = variant.strip()
+                    if not variant:
+                        raise ValueError(f"Empty glossary alias in {path}: {line}")
+                    key = variant.casefold()
+                    if key in aliases and aliases[key] != canonical:
+                        raise ValueError(f"Conflicting glossary alias in {path}: {variant}")
+                    aliases[key] = canonical
         if terms:
-            return ", ".join(terms) + "."
+            return ", ".join(terms) + ".", aliases
 
     return (
         "Reunión técnica: Kubernetes, Docker, AWS, GCP, microservicios, API, backend, frontend, "
-        "pull request, merge, sprint, deploy, CI/CD, refactor, observabilidad, log, tracing."
+        "pull request, merge, sprint, deploy, CI/CD, refactor, observabilidad, log, tracing.",
+        {},
     )
 
 
@@ -66,7 +85,7 @@ class AppConfig:
     whisper_compute_type: str = "float16"
     allow_cpu_fallback: bool = True
     initial_prompt: str | None = _load_whisper_glossary()
-    enable_diarization: bool = False
+    enable_diarization: bool = True
     summary_provider: SummaryProvider = "openrouter"
     anthropic_model: str = "claude-3-5-sonnet-latest"
     google_model: str = "gemini-1.5-pro"
@@ -94,7 +113,7 @@ def load_config() -> AppConfig:
         allow_cpu_fallback=os.getenv("WHISPER_ALLOW_CPU_FALLBACK", "true").lower()
         in {"1", "true", "yes", "y"},
         initial_prompt=prompt,
-        enable_diarization=os.getenv("WHISPER_ENABLE_DIARIZATION", "false").lower()
+        enable_diarization=os.getenv("WHISPER_ENABLE_DIARIZATION", "true").lower()
         in {"1", "true", "yes", "y"},
         summary_provider=os.getenv("SUMMARY_PROVIDER", "openrouter"),  # type: ignore[arg-type]
         anthropic_model=os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-latest"),

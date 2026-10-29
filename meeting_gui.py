@@ -10,7 +10,6 @@ import queue
 import re
 import threading
 import tkinter as tk
-import wave
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +17,7 @@ from tkinter import messagebox, simpledialog, ttk
 from typing import TypeAlias
 
 import sounddevice as sd
+import soundfile as sf
 
 from core.audio_optimizer import (
     AudioOptimizationError,
@@ -69,6 +69,12 @@ class ProcessingPhase:
 
 
 @dataclass(frozen=True)
+class TranscriptionProgress:
+    processed_seconds: float
+    total_seconds: float
+
+
+@dataclass(frozen=True)
 class MeetingComplete:
     output_dir: Path
     transcript: Path
@@ -90,6 +96,12 @@ class AudioOptimizationComplete:
 
 
 @dataclass(frozen=True)
+class TranscriptionComplete:
+    output_dir: Path
+    transcript: Path
+
+
+@dataclass(frozen=True)
 class MeetingEntry:
     title: str
     meeting_date: datetime
@@ -102,7 +114,8 @@ MEETING_TITLE_FILENAME = "meeting_title.txt"
 
 
 GuiMessage: TypeAlias = (
-    RecordingStarted | CaptureSaved | ProcessingPhase | MeetingComplete | OperationFailed | AudioOptimizationComplete
+    RecordingStarted | CaptureSaved | ProcessingPhase | TranscriptionProgress | MeetingComplete | OperationFailed
+    | AudioOptimizationComplete | TranscriptionComplete
 )
 
 
@@ -125,8 +138,26 @@ def _device_label(index: int, name: str) -> str:
     return f"{' '.join(name.split())}  [{index}]"
 
 
+def saved_meeting_audio(output_dir: Path) -> tuple[list[tuple[str, Path | None]], Path | None]:
+    """Choose one saved file per source, preferring WAV over its MP3 replacement."""
+
+    def find(*stems: str) -> Path | None:
+        for stem in stems:
+            for extension in (".wav", ".mp3"):
+                path = output_dir / (stem + extension)
+                if path.is_file():
+                    return path
+        return None
+
+    tracks = [
+        ("Yo", find("microphone_raw")),
+        ("Participantes", find("system_loopback_raw", "system_raw", "system_loopback")),
+    ]
+    return tracks, find("meeting_audio")
+
+
 def list_meetings(output_root: Path) -> list[MeetingEntry]:
-    """Find completed meetings and derive duration from their saved audio."""
+    """Find transcripts and saved recordings awaiting transcription."""
 
     if not output_root.exists():
         return []
@@ -136,14 +167,17 @@ def list_meetings(output_root: Path) -> list[MeetingEntry]:
         if not meeting_dir.is_dir():
             continue
         transcript_path = meeting_dir / "transcript_raw.md"
-        if not transcript_path.is_file():
+        tracks, mixed_audio = saved_meeting_audio(meeting_dir)
+        audio_paths = [path for _label, path in tracks if path is not None]
+        if not transcript_path.is_file() and not audio_paths and mixed_audio is None:
             continue
 
-        try:
-            title = derive_meeting_title(transcript_path.read_text(encoding="utf-8-sig"))
-        except (OSError, UnicodeError) as exc:
-            logger.warning("Could not read meeting transcript %s to derive its title: %s", transcript_path, exc)
-            title = meeting_dir.name
+        title = meeting_dir.name
+        if transcript_path.is_file():
+            try:
+                title = derive_meeting_title(transcript_path.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError) as exc:
+                logger.warning("Could not read meeting transcript %s to derive its title: %s", transcript_path, exc)
 
         title_path = meeting_dir / MEETING_TITLE_FILENAME
         if title_path.is_file():
@@ -162,25 +196,14 @@ def list_meetings(output_root: Path) -> list[MeetingEntry]:
         except ValueError:
             meeting_date = datetime.fromtimestamp(meeting_dir.stat().st_mtime)
 
-        audio_path = meeting_dir / "meeting_audio.wav"
-        if not audio_path.is_file():
-            audio_path = meeting_dir / "meeting_audio.mp3"
         duration_seconds: float | None = None
-        if audio_path.is_file():
+        for audio_path in [mixed_audio] if mixed_audio is not None else audio_paths:
             try:
                 if audio_path.suffix.casefold() == ".wav":
-                    with wave.open(str(audio_path), "rb") as audio_file:
-                        frame_rate = audio_file.getframerate()
-                        if frame_rate > 0:
-                            duration_seconds = audio_file.getnframes() / frame_rate
-                        else:
-                            logger.warning(
-                                "Could not determine meeting duration from %s: invalid sample rate",
-                                audio_path,
-                            )
+                    duration_seconds = max(duration_seconds or 0, sf.info(audio_path).duration)
                 else:
-                    duration_seconds = read_mp3_duration(audio_path)
-            except (AudioOptimizationError, OSError, wave.Error) as exc:
+                    duration_seconds = max(duration_seconds or 0, read_mp3_duration(audio_path))
+            except (AudioOptimizationError, OSError, RuntimeError) as exc:
                 logger.warning("Could not read meeting audio duration from %s: %s", audio_path, exc)
 
         summary_path = meeting_dir / "meeting_report.md"
@@ -247,6 +270,7 @@ class MeetingControlApp:
         self._state = "idle"
         self._close_after_processing = False
         self._loopback_devices: dict[str, int] = {}
+        self._loopback_device_names: dict[str, str] = {}
         self._microphone_devices: dict[str, int] = {}
         self._meeting_entries: dict[str, MeetingEntry] = {}
         self._selected_transcript_text = ""
@@ -255,6 +279,7 @@ class MeetingControlApp:
         self._summary_enabled = tk.BooleanVar(value=True)
         self._recording_popup: tk.Toplevel | None = None
         self._popup_timer_label: tk.Label | None = None
+        self._progress_determinate = False
 
         self.root.title("Meik Labs | Asistente de reuniones")
         icon_path = str(Path(__file__).resolve().with_name("icon.ico"))
@@ -399,6 +424,8 @@ class MeetingControlApp:
         self.status_label.pack(anchor="w")
         self.phase_label = ttk.Label(status_copy, text="Selecciona los dispositivos y comienza.", style="Muted.Card.TLabel")
         self.phase_label.pack(anchor="w", pady=(5, 0))
+        self.progress_bar = ttk.Progressbar(status_copy, mode="determinate", maximum=100.0, value=0.0)
+        self.progress_bar.pack(fill="x", pady=(8, 0))
         self.summary_check = ttk.Checkbutton(
             status_card,
             text=f"Generar resumen y analisis al terminar ({self.config.summary_provider})",
@@ -460,7 +487,7 @@ class MeetingControlApp:
         card.pack(fill="both", expand=True)
         ttk.Label(
             card,
-            text="Selecciona una reunión para previsualizar su transcripción y cambiar su nombre.",
+            text="Selecciona una reunión para ver su transcripción o transcribir una grabación pendiente.",
             style="Muted.Card.TLabel",
         ).pack(anchor="w", padx=16, pady=(14, 10))
 
@@ -471,7 +498,7 @@ class MeetingControlApp:
         self.meetings_table.heading("title", text="Reunión")
         self.meetings_table.heading("date", text="Fecha")
         self.meetings_table.heading("duration", text="Duración")
-        self.meetings_table.heading("transcript", text="Archivo")
+        self.meetings_table.heading("transcript", text="Transcripción")
         self.meetings_table.heading("summary", text="Resumen")
         self.meetings_table.column("title", width=280, anchor="w")
         self.meetings_table.column("date", width=140, anchor="w")
@@ -532,7 +559,7 @@ class MeetingControlApp:
         preview_scrollbar.pack(side="right", fill="y")
 
         footer = ttk.Frame(container, style="App.TFrame")
-        footer.pack(fill="x", pady=(12, 0))
+        footer.pack(fill="x", side="bottom", before=card, pady=(12, 0))
         self.meetings_count_label = ttk.Label(footer, text="0 reuniones", foreground="#667085")
         self.meetings_count_label.pack(side="left")
         self.open_transcript_button = ttk.Button(
@@ -556,8 +583,17 @@ class MeetingControlApp:
             state="disabled",
         )
         self.optimize_audio_button.pack(side="right", padx=(0, 8))
+        recovery_row = ttk.Frame(container, style="App.TFrame")
+        recovery_row.pack(fill="x", side="bottom", before=footer, pady=(8, 0))
+        self.transcribe_audio_button = ttk.Button(
+            recovery_row,
+            text="Transcribir grabación",
+            command=self._transcribe_selected_audio,
+            state="disabled",
+        )
+        self.transcribe_audio_button.pack(side="right")
         self.optimization_label = ttk.Label(container, text="", wraplength=800, foreground="#667085")
-        self.optimization_label.pack(fill="x", pady=(8, 0))
+        self.optimization_label.pack(fill="x", side="bottom", before=recovery_row, pady=(8, 0))
 
     def _refresh_meetings(self) -> None:
         entries = list_meetings(self.config.output_root)
@@ -575,7 +611,7 @@ class MeetingControlApp:
                     entry.title,
                     entry.meeting_date.strftime("%d/%m/%Y %H:%M"),
                     format_meeting_duration(entry.duration_seconds),
-                    "Ver",
+                    "Ver" if entry.transcript_path.is_file() else "Pendiente",
                     "Ver" if entry.summary_path is not None else "—",
                 ),
             )
@@ -587,6 +623,7 @@ class MeetingControlApp:
         self.copy_transcript_button.configure(state="disabled")
         self.rename_meeting_button.configure(state="disabled")
         self.optimize_audio_button.configure(state="disabled")
+        self.transcribe_audio_button.configure(state="disabled")
         self.preview_title_label.configure(text="Previsualización de la transcripción")
         self._set_transcript_preview("")
 
@@ -604,22 +641,105 @@ class MeetingControlApp:
             self.copy_transcript_button.configure(state="disabled")
             self.rename_meeting_button.configure(state="disabled")
             self.optimize_audio_button.configure(state="disabled")
+            self.transcribe_audio_button.configure(state="disabled")
             return
-        try:
-            self._selected_transcript_text = entry.transcript_path.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeError) as exc:
+        has_transcript = entry.transcript_path.is_file()
+        if not has_transcript:
             self._selected_transcript_text = ""
-            logger.exception("Could not load meeting transcript %s", entry.transcript_path)
-            self._set_transcript_preview(f"No se pudo cargar la transcripción:\n{exc}")
+            self._set_transcript_preview(
+                "Grabación pendiente de transcripción.\n\n"
+                "Pulsa «Transcribir grabación» para procesar el audio guardado localmente. "
+                "Si la captura se interrumpió, solo se recuperará el audio disponible."
+            )
             self.copy_transcript_button.configure(state="disabled")
         else:
-            self._set_transcript_preview(self._selected_transcript_text)
-            self.copy_transcript_button.configure(state="normal")
+            try:
+                self._selected_transcript_text = entry.transcript_path.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as exc:
+                self._selected_transcript_text = ""
+                logger.exception("Could not load meeting transcript %s", entry.transcript_path)
+                self._set_transcript_preview(f"No se pudo cargar la transcripción:\n{exc}")
+                self.copy_transcript_button.configure(state="disabled")
+            else:
+                self._set_transcript_preview(self._selected_transcript_text)
+                self.copy_transcript_button.configure(state="normal")
         self.preview_title_label.configure(text=entry.title)
-        self.open_transcript_button.configure(state="normal")
+        self.open_transcript_button.configure(state="normal" if has_transcript else "disabled")
         self.open_summary_button.configure(state="normal" if entry.summary_path is not None else "disabled")
         self.rename_meeting_button.configure(state="normal")
         self._update_optimize_button()
+        self._update_transcribe_button()
+
+    def _update_transcribe_button(self) -> None:
+        selection = self.meetings_table.selection()
+        entry = self._meeting_entries.get(selection[0]) if selection else None
+        available = False
+        if self._state in {"idle", "ready", "complete", "error"} and entry is not None:
+            tracks, mixed_audio = saved_meeting_audio(entry.transcript_path.parent)
+            available = not entry.transcript_path.is_file() and (
+                mixed_audio is not None or any(path is not None for _label, path in tracks)
+            )
+        self.transcribe_audio_button.configure(state="normal" if available else "disabled")
+
+    def _transcribe_selected_audio(self) -> None:
+        if self._state not in {"idle", "ready", "complete", "error"}:
+            messagebox.showwarning(
+                "Procesamiento en curso",
+                "Espera a que termine la captura o el procesamiento antes de transcribir.",
+                parent=self.root,
+            )
+            return
+        selection = self.meetings_table.selection()
+        entry = self._meeting_entries.get(selection[0]) if selection else None
+        if entry is None:
+            return
+        output_dir = entry.transcript_path.parent
+        if entry.transcript_path.is_file():
+            messagebox.showinfo("Transcripción existente", "Esta reunión ya tiene transcripción.", parent=self.root)
+            self._update_transcribe_button()
+            return
+        tracks, mixed_audio = saved_meeting_audio(output_dir)
+        sources = [path for _label, path in tracks if path is not None]
+        if not sources and mixed_audio is not None:
+            sources = [mixed_audio]
+        if not sources:
+            messagebox.showerror("Audio no disponible", "No se encontró audio guardado para esta reunión.", parent=self.root)
+            self._update_transcribe_button()
+            return
+        if not messagebox.askyesno(
+            "Transcribir grabación guardada",
+            f"Reunión: {entry.title}\n\n"
+            "Se transcribirá localmente el audio disponible:\n"
+            + "\n".join(path.name for path in sources)
+            + "\n\nLa captura puede estar incompleta. No se generarán resúmenes ni se convertirán "
+            "o borrarán audios. No ejecutes esta acción desde otra instancia a la vez.\n¿Continuar?",
+            parent=self.root,
+        ):
+            return
+        self.optimization_label.configure(text=f"Transcribiendo grabación: {entry.title}")
+        self.start_button.configure(state="disabled")
+        self.stop_button.configure(state="disabled")
+        self._set_status("TRANSCRIBIENDO GRABACIÓN", "Procesando el audio guardado...", "transcribing")
+        threading.Thread(target=self._transcribe_selected_audio_worker, args=(output_dir,), daemon=True).start()
+
+    def _transcribe_selected_audio_worker(self, output_dir: Path) -> None:
+        try:
+            if (output_dir / "transcript_raw.md").is_file():
+                raise AudioRecorderError("La reunión ya tiene una transcripción; no se sobrescribió.")
+            tracks, mixed_audio = saved_meeting_audio(output_dir)
+            if mixed_audio is None and not any(path is not None for _label, path in tracks):
+                raise AudioRecorderError("No se encontró audio guardado para transcribir.")
+            has_participants = any(label == "Participantes" and path is not None for label, path in tracks)
+            diarize = self.config.enable_diarization and (has_participants or mixed_audio is not None)
+            transcriber = self._create_transcriber(diarize=diarize)
+            transcript = transcriber.transcribe_tracks(tracks, output_dir, fallback_audio=mixed_audio)
+            if not transcript.markdown_path.is_file():
+                raise AudioRecorderError("La transcripción no generó el archivo Markdown esperado.")
+        except Exception as exc:
+            logger.exception("Could not transcribe saved meeting audio in %s", output_dir)
+            self._messages.put(OperationFailed(str(exc)))
+            return
+        self._messages.put(TranscriptionComplete(output_dir, transcript.markdown_path))
 
     def _update_optimize_button(self) -> None:
         selection = self.meetings_table.selection()
@@ -769,7 +889,9 @@ class MeetingControlApp:
             self.meetings_table.selection_set(item_id)
             column = self.meetings_table.identify_column(event.x)
             if column == "#4":
-                self._open_selected_transcript()
+                entry = self._meeting_entries.get(item_id)
+                if entry is not None and entry.transcript_path.is_file():
+                    self._open_selected_transcript()
             elif column == "#5":
                 self._open_selected_summary()
 
@@ -865,6 +987,9 @@ class MeetingControlApp:
         self._loopback_devices = {
             _device_label(device.index, device.clean_name): device.index for device in loopback_devices
         }
+        self._loopback_device_names = {
+            _device_label(device.index, device.clean_name): device.clean_name for device in loopback_devices
+        }
         loopback_values = list(self._loopback_devices)
         self.system_combo.configure(values=loopback_values)
         if loopback_values:
@@ -912,9 +1037,24 @@ class MeetingControlApp:
         self._state = state
         self.status_label.configure(text=title)
         self.phase_label.configure(text=detail)
+        self._update_progress_bar(state)
         self._set_device_controls_enabled(state in {"idle", "ready", "complete", "error"})
         self._sync_recording_popup()
         self._update_optimize_button()
+        self._update_transcribe_button()
+
+    def _update_progress_bar(self, state: str) -> None:
+        if state in {"starting", "stopping", "transcribing", "summarizing", "optimizing"}:
+            if state == "transcribing" and self._progress_determinate:
+                return
+            self._progress_determinate = False
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="indeterminate", value=0.0)
+            self.progress_bar.start(14)
+            return
+        self._progress_determinate = False
+        self.progress_bar.stop()
+        self.progress_bar.configure(mode="determinate", maximum=100.0, value=0.0)
 
     def _on_root_unmapped(self, event: tk.Event[tk.Misc]) -> None:
         if event.widget is self.root:
@@ -1017,6 +1157,7 @@ class MeetingControlApp:
             devices=AudioDeviceSelection(microphone_device=self._microphone_devices[self.microphone_combo.get()]),
             backend="wasapi-loopback",
             loopback_device_index=self._loopback_devices[self.system_combo.get()],
+            loopback_device_name=self._loopback_device_names[self.system_combo.get()],
         )
         self.message_label.configure(text="")
         self.timer_label.configure(text="00:00:00")
@@ -1056,19 +1197,13 @@ class MeetingControlApp:
             recording = recorder.stop()
             warnings = capture_warnings(recorder.session_peaks())
             self._messages.put(CaptureSaved(recording.mixed_wav, warnings))
-            transcriber = FasterWhisperTranscriber(
-                TranscriptionConfig(
-                    model_size=self.config.whisper_model,
-                    device=self.config.whisper_device,
-                    compute_type=self.config.whisper_compute_type,
-                    language=self.config.language,
-                    allow_cpu_fallback=self.config.allow_cpu_fallback,
-                    initial_prompt=self.config.initial_prompt,
-                    hf_token=os.getenv("HF_TOKEN"),
-                )
-            )
+            transcriber = self._create_transcriber(diarize=self.config.enable_diarization)
             self._messages.put(
-                ProcessingPhase("TRANSCRIBIENDO", "Transcripcion local con faster-whisper...", "transcribing")
+                ProcessingPhase(
+                    "TRANSCRIBIENDO",
+                    "Transcripcion local con diarizacion de participantes...",
+                    "transcribing",
+                )
             )
             transcript = transcriber.transcribe_tracks(
                 [("Yo", recording.microphone_raw_wav), ("Participantes", recording.system_raw_wav)],
@@ -1119,6 +1254,25 @@ class MeetingControlApp:
             )
         )
 
+    def _create_transcriber(self, *, diarize: bool) -> FasterWhisperTranscriber:
+        transcriber = FasterWhisperTranscriber(
+            TranscriptionConfig(
+                model_size=self.config.whisper_model,
+                device=self.config.whisper_device,
+                compute_type=self.config.whisper_compute_type,
+                language=self.config.language,
+                allow_cpu_fallback=self.config.allow_cpu_fallback,
+                initial_prompt=self.config.initial_prompt,
+                use_whisperx=diarize,
+                diarize=diarize,
+                hf_token=os.getenv("HF_TOKEN"),
+            )
+        )
+        transcriber.on_progress = lambda processed, total: self._messages.put(
+            TranscriptionProgress(processed, total)
+        )
+        return transcriber
+
     def _optimize_audio_after_processing(self, output_dir: Path) -> AudioOptimizationReport:
         if not any(output_dir.glob("*.wav")):
             return AudioOptimizationReport(converted=(), warnings=())
@@ -1148,6 +1302,38 @@ class MeetingControlApp:
                 self._set_status("AUDIO GUARDADO", detail, "transcribing")
             elif isinstance(message, ProcessingPhase):
                 self._set_status(message.title, message.detail, message.state)
+            elif isinstance(message, TranscriptionProgress):
+                if self._state == "transcribing" and message.total_seconds > 0:
+                    self._progress_determinate = True
+                    self.progress_bar.stop()
+                    self.progress_bar.configure(mode="determinate", maximum=message.total_seconds)
+                    self.progress_bar.configure(value=message.processed_seconds)
+                    percent = min(int(message.processed_seconds / message.total_seconds * 100), 100)
+                    self.phase_label.configure(
+                        text=(
+                            f"Transcribiendo audio: {percent}% "
+                            f"({format_elapsed(message.processed_seconds)} de "
+                            f"{format_elapsed(message.total_seconds)})"
+                        )
+                    )
+            elif isinstance(message, TranscriptionComplete):
+                detail = f"Transcripción guardada: {message.transcript}"
+                self.message_label.configure(text=detail)
+                self.optimization_label.configure(text=detail)
+                self._output_dir = message.output_dir
+                self.open_folder_button.configure(state="normal")
+                self.start_button.configure(
+                    state="normal" if self._loopback_devices and self._microphone_devices else "disabled"
+                )
+                self.stop_button.configure(state="disabled")
+                self._set_status("TRANSCRIPCIÓN COMPLETA", "El audio original se conservó sin cambios.", "complete")
+                self._refresh_meetings()
+                for item_id, entry in self._meeting_entries.items():
+                    if entry.transcript_path.parent == message.output_dir:
+                        self.meetings_table.selection_set(item_id)
+                        self.meetings_table.see(item_id)
+                        self._on_meeting_selected(tk.Event())
+                        break
             elif isinstance(message, AudioOptimizationComplete):
                 details = [
                     f"Carpeta: {message.output_dir}",
@@ -1196,6 +1382,8 @@ class MeetingControlApp:
                 self.stop_button.configure(state="disabled")
                 self._set_status("OCURRIO UN ERROR", "Revisa el mensaje para ver el motivo y corregirlo.", "error")
                 self._recorder = None
+                self._refresh_meetings()
+                self.optimization_label.configure(text=error_details)
                 messagebox.showerror("Error de procesamiento", error_details, parent=self.root)
         self.root.after(120, self._poll_messages)
 
@@ -1267,11 +1455,21 @@ class MeetingControlApp:
                 self._stop()
             return
         if self._state in {"starting", "stopping", "transcribing", "summarizing", "optimizing"}:
-            messagebox.showwarning(
+            force_close = messagebox.askyesno(
                 "Procesamiento en curso",
-                "Espera a que termine el procesamiento para cerrar y conservar los resultados.",
+                "Hay un proceso en ejecución.\n\n"
+                "• Sí: cerrar el programa y terminar el proceso (se perderá el progreso).\n"
+                "• No: seguir esperando a que termine y conservar los resultados.",
+                icon="warning",
                 parent=self.root,
             )
+            if force_close:
+                self._close_recording_popup()
+                self.root.destroy()
+                # The worker threads run native faster-whisper/ctranslate2 code
+                # that does not respond to normal thread shutdown, so force the
+                # process to exit to actually terminate the running process.
+                os._exit(0)
             return
         self.root.destroy()
 

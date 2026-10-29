@@ -11,6 +11,7 @@ Requires ``pyaudiowpatch`` (a PyAudio fork with WASAPI loopback support).
 from __future__ import annotations
 
 import importlib.util
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ import soundfile as sf
 from core.audio_recorder import AudioChunkWriter, AudioRecorderError, load_resampled_mono
 
 LOOPBACK_SUFFIX = "[Loopback]"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -78,30 +80,33 @@ def list_loopback_devices() -> list[LoopbackDevice]:
     """Return every loopback-capable render endpoint, marking the system default."""
 
     pyaudio = _import_pyaudio()
-    audio_errors = _pyaudio_errors(pyaudio)
     engine = pyaudio.PyAudio()
     try:
-        try:
-            wasapi = engine.get_host_api_info_by_type(pyaudio.paWASAPI)
-            default_name = str(engine.get_device_info_by_index(wasapi["defaultOutputDevice"])["name"])
-        except audio_errors:  # the host API lookup is best-effort
-            default_name = ""
-
-        devices: list[LoopbackDevice] = []
-        for info in engine.get_loopback_device_info_generator():
-            name = str(info["name"])
-            devices.append(
-                LoopbackDevice(
-                    index=int(info["index"]),
-                    name=name,
-                    channels=int(info["maxInputChannels"]) or 2,
-                    sample_rate=int(info["defaultSampleRate"]),
-                    is_default=bool(default_name) and name.startswith(default_name),
-                )
-            )
-        return devices
+        return _list_loopback_devices(engine, pyaudio)
     finally:
         engine.terminate()
+
+
+def _list_loopback_devices(engine, pyaudio) -> list[LoopbackDevice]:
+    try:
+        wasapi = engine.get_host_api_info_by_type(pyaudio.paWASAPI)
+        default_name = str(engine.get_device_info_by_index(wasapi["defaultOutputDevice"])["name"])
+    except _pyaudio_errors(pyaudio):  # the host API lookup is best-effort
+        default_name = ""
+
+    devices: list[LoopbackDevice] = []
+    for info in engine.get_loopback_device_info_generator():
+        name = str(info["name"])
+        devices.append(
+            LoopbackDevice(
+                index=int(info["index"]),
+                name=name,
+                channels=int(info["maxInputChannels"]) or 2,
+                sample_rate=int(info["defaultSampleRate"]),
+                is_default=bool(default_name) and name.startswith(default_name),
+            )
+        )
+    return devices
 
 
 def format_loopback_devices(devices: list[LoopbackDevice]) -> str:
@@ -148,6 +153,7 @@ class WasapiLoopbackRecorder:
         self._level = 0.0
         self._session_peak = 0.0
         self._audio_errors: tuple[type[BaseException], ...] = (OSError, RuntimeError, ValueError)
+        self._capture_error: str | None = None
 
     @staticmethod
     def list_devices() -> str:
@@ -158,11 +164,29 @@ class WasapiLoopbackRecorder:
     def resolve_device(self) -> LoopbackDevice:
         """Return the endpoint to capture, honouring the configured hint or index."""
 
-        devices = list_loopback_devices()
+        return self._select_device(list_loopback_devices())
+
+    def _select_device(self, devices: list[LoopbackDevice]) -> LoopbackDevice:
         if not devices:
             raise AudioRecorderError(
                 "No hay dispositivos de loopback WASAPI disponibles. "
                 "Verifica que pyaudiowpatch este instalado y que exista una salida activa."
+            )
+
+        if self.device_index is not None and self.device_name_hint:
+            matches = [
+                device for device in devices
+                if device.clean_name.casefold() == self.device_name_hint.strip().casefold()
+            ]
+            for device in matches:
+                if device.index == self.device_index:
+                    return device
+            if len(matches) == 1:
+                return matches[0]
+            raise AudioRecorderError(
+                f"La salida seleccionada '{self.device_name_hint}' ya no esta disponible "
+                "o no se puede identificar de forma unica. "
+                "Pulsa 'Actualizar dispositivos' y selecciona de nuevo la salida de audio."
             )
 
         if self.device_index is not None:
@@ -188,14 +212,19 @@ class WasapiLoopbackRecorder:
 
         if self._started_at is not None:
             raise AudioRecorderError("La grabacion ya esta en curso.")
+        if self._thread is not None and self._thread.is_alive():
+            raise AudioRecorderError(
+                "El hilo de captura anterior no ha terminado. Reinicia la aplicacion antes de grabar."
+            )
 
         pyaudio = _import_pyaudio()
         self._audio_errors = _pyaudio_errors(pyaudio)
-        self.device = self.resolve_device()
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         self._engine = pyaudio.PyAudio()
         try:
+            # Resolve and open against the same PortAudio device enumeration.
+            self.device = self._select_device(_list_loopback_devices(self._engine, pyaudio))
             self._stream = self._engine.open(
                 format=pyaudio.paFloat32,
                 channels=self.device.channels,
@@ -204,16 +233,21 @@ class WasapiLoopbackRecorder:
                 input_device_index=self.device.index,
                 frames_per_buffer=self.blocksize,
             )
+        except AudioRecorderError:
+            self._terminate_engine()
+            raise
         except self._audio_errors as exc:
             self._terminate_engine()
+            name = self.device.clean_name if self.device is not None else self.device_name_hint or "WASAPI"
             raise AudioRecorderError(
-                f"No se pudo abrir el loopback de '{self.device.clean_name}': {exc}"
+                f"No se pudo abrir el loopback de '{name}': {exc}"
             ) from exc
 
         self._writer = AudioChunkWriter(self._raw_path, self.device.sample_rate, self.device.channels)
         self._writer.start()
 
         self._stop_flag.clear()
+        self._capture_error = None
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
         self._started_at = time.monotonic()
@@ -227,8 +261,12 @@ class WasapiLoopbackRecorder:
         while not self._stop_flag.is_set():
             try:
                 raw = self._stream.read(self.blocksize, exception_on_overflow=False)
-            except self._audio_errors:
-                # Device removed, driver reset, or the endpoint went away.
+            except self._audio_errors as exc:
+                if not self._stop_flag.is_set():
+                    self._capture_error = f"Se interrumpio la captura WASAPI: {exc}"
+                    logger.exception("WASAPI loopback capture interrupted")
+                break
+            if self._stop_flag.is_set():
                 break
             if not raw:
                 continue
@@ -290,23 +328,47 @@ class WasapiLoopbackRecorder:
         if self._started_at is None:
             raise AudioRecorderError("La grabacion no esta en curso.")
 
+        errors: list[str] = []
         self._stop_flag.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
-            self._thread = None
 
         if self._stream is not None:
             try:
                 self._stream.stop_stream()
+            except self._audio_errors as exc:
+                errors.append(f"Al detener el stream WASAPI: {exc}")
+            try:
                 self._stream.close()
+            except self._audio_errors as exc:
+                errors.append(f"Al cerrar el stream WASAPI: {exc}")
             finally:
                 self._stream = None
-        self._terminate_engine()
 
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            if self._thread.is_alive():
+                errors.append("El hilo de captura WASAPI no termino tras cerrar el stream.")
+            else:
+                self._thread = None
+
+        try:
+            self._terminate_engine()
+        except self._audio_errors as exc:
+            errors.append(f"Al liberar el motor WASAPI: {exc}")
         if self._writer is not None:
-            self._writer.stop()
-            self._writer = None
+            try:
+                self._writer.stop()
+            except (AudioRecorderError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(f"Al finalizar el WAV del sistema: {exc}")
+            finally:
+                self._writer = None
         self._started_at = None
+
+        if self._capture_error is not None:
+            errors.insert(0, self._capture_error)
+        if errors:
+            raise AudioRecorderError("\n".join(errors))
 
         mono = load_resampled_mono(self._raw_path, self.target_sample_rate)
         mono_out: Path | None = None

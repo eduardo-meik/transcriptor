@@ -301,10 +301,16 @@ class MeetingAudioRecorder:
                 self._start_system_loopback()
         except (AudioRecorderError, sd.PortAudioError, OSError, RuntimeError, ValueError) as exc:
             self._stop_writers()
+            guidance = (
+                "Actualiza los dispositivos y selecciona de nuevo la salida usada por la reunion. "
+                "En CLI, consulta `python main.py --list-devices` y usa `--loopback-device` con su nombre. "
+                if self.backend == "wasapi-loopback"
+                else "Run `python main.py --list-devices` and choose a system-capture-candidate device, "
+                "or use `--backend wasapi-loopback`. "
+            )
             raise AudioRecorderError(
                 "Could not start system-audio capture. "
-                "Run `python main.py --list-devices` and choose a system-capture-candidate device, "
-                "or use `--backend wasapi-loopback`. "
+                f"{guidance}"
                 f"Original error: {exc}"
             ) from exc
 
@@ -314,13 +320,16 @@ class MeetingAudioRecorder:
             else:
                 self._start_microphone_capture()
         except (AudioRecorderError, sd.PortAudioError, OSError, RuntimeError, ValueError) as exc:
-            self._close_streams()
-            self._stop_writers()
+            cleanup_error = ""
+            try:
+                self._stop_capture()
+            except AudioRecorderError as cleanup_exc:
+                cleanup_error = f"\nErrores al cerrar la captura: {cleanup_exc}"
             raise AudioRecorderError(
                 "Could not start microphone capture. "
                 "Run `python main.py --list-devices` and choose a valid input device, "
                 "or use `--system-only` to record without a microphone. "
-                f"Original error: {exc}"
+                f"Original error: {exc}{cleanup_error}"
             ) from exc
 
         self._started_at = time.monotonic()
@@ -333,21 +342,10 @@ class MeetingAudioRecorder:
             raise AudioRecorderError("Recording is not running.")
 
         duration = time.monotonic() - self._started_at
-        self._close_streams()
-        if self._loopback is not None:
-            raw_path, _mono_path = self._loopback.stop()
-            self._system_raw_path = raw_path
-            loopback_peak = self._loopback.session_peak()
-            with self._level_lock:
-                if loopback_peak > self._session_peaks.get("system", 0.0):
-                    self._session_peaks["system"] = loopback_peak
-            self._loopback = None
-        for writer in self._writers:
-            writer.stop()
+        self._stop_capture()
 
         mixed_path = self.output_dir / "meeting_audio.wav"
         self.mix_to_target_wav(mixed_path)
-        self._started_at = None
 
         return RecordingResult(
             mixed_wav=mixed_path,
@@ -355,6 +353,34 @@ class MeetingAudioRecorder:
             microphone_raw_wav=self._microphone_raw_path,
             duration_seconds=duration,
         )
+
+    def _stop_capture(self) -> None:
+        errors: list[str] = []
+        try:
+            self._close_streams()
+        except (AudioRecorderError, sd.PortAudioError, OSError, RuntimeError, ValueError) as exc:
+            errors.append(str(exc))
+        if self._loopback is not None:
+            self._system_raw_path = self._loopback.raw_path
+            try:
+                self._loopback.stop()
+            except (AudioRecorderError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(str(exc))
+            loopback_peak = self._loopback.session_peak()
+            with self._level_lock:
+                if loopback_peak > self._session_peaks.get("system", 0.0):
+                    self._session_peaks["system"] = loopback_peak
+            self._loopback = None
+        try:
+            self._stop_writers()
+        except (AudioRecorderError, OSError, RuntimeError, ValueError) as exc:
+            errors.append(str(exc))
+        self._started_at = None
+        if errors:
+            raise AudioRecorderError(
+                "Errores al finalizar la captura; las pistas pueden estar incompletas:\n"
+                + "\n".join(errors)
+            )
 
     def _start_wasapi_loopback(self) -> None:
         """Capture system audio through WASAPI loopback (works with Bluetooth)."""
@@ -501,15 +527,30 @@ class MeetingAudioRecorder:
                 self._session_peaks[label] = peak
 
     def _close_streams(self) -> None:
+        errors: list[str] = []
         while self._streams:
             stream = self._streams.pop()
-            stream.stop()
-            stream.close()
+            try:
+                stream.stop()
+            except (sd.PortAudioError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(f"Al detener un stream de audio: {exc}")
+            try:
+                stream.close()
+            except (sd.PortAudioError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(f"Al cerrar un stream de audio: {exc}")
+        if errors:
+            raise AudioRecorderError("\n".join(errors))
 
     def _stop_writers(self) -> None:
+        errors: list[str] = []
         while self._writers:
             writer = self._writers.pop()
-            writer.stop()
+            try:
+                writer.stop()
+            except (AudioRecorderError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(f"Al finalizar un WAV: {exc}")
+        if errors:
+            raise AudioRecorderError("\n".join(errors))
 
     def mix_to_target_wav(self, output_path: Path) -> None:
         """Mix both raw sources into a resampled mono WAV at the target rate."""

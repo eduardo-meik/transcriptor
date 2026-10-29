@@ -25,6 +25,39 @@ from meeting_gui import (
 
 
 class MeetingGuiTests(unittest.TestCase):
+    def test_start_passes_selected_loopback_name_and_index_after_refresh(self):
+        from core.wasapi_loopback import LoopbackDevice
+
+        app = MeetingControlApp.__new__(MeetingControlApp)
+        app.root = mock.Mock()
+        app._state = "ready"
+        app.config = mock.Mock(output_root=Path("unused"), sample_rate=16000, channels=1)
+        app.message_label = mock.Mock()
+        app.timer_label = mock.Mock()
+        app.start_button = mock.Mock()
+        app.stop_button = mock.Mock()
+        app.system_combo = mock.Mock()
+        app.microphone_combo = mock.Mock()
+        app._set_status = mock.Mock()
+        app._reset_meters = mock.Mock()
+        selected = LoopbackDevice(14, "AirPods [Loopback]", 2, 48000, True)
+        with (
+            mock.patch("core.wasapi_loopback.list_loopback_devices", return_value=[selected]),
+            mock.patch("meeting_gui.sd.query_devices", return_value=[
+                {"name": "Microphone", "max_input_channels": 1}
+            ]),
+            mock.patch("meeting_gui.MeetingAudioRecorder") as recorder,
+            mock.patch("meeting_gui.threading.Thread"),
+        ):
+            recorder.default_wasapi_input.return_value = 0
+            app._refresh_devices()
+            app.system_combo.get.return_value = app.system_combo.set.call_args.args[0]
+            app.microphone_combo.get.return_value = app.microphone_combo.set.call_args.args[0]
+            app._start()
+
+        self.assertEqual(recorder.call_args.kwargs["loopback_device_name"], "AirPods")
+        self.assertEqual(recorder.call_args.kwargs["loopback_device_index"], 14)
+
     def test_audio_optimization_runs_after_transcription_and_optional_reports(self):
         for summary_enabled, fail_summary in ((False, False), (True, False), (True, True)):
             with (
@@ -291,6 +324,8 @@ class MeetingGuiTests(unittest.TestCase):
         app._microphone_devices = {}
         app._set_status = mock.Mock()
         app._recorder = mock.Mock()
+        app._refresh_meetings = mock.Mock()
+        app.optimization_label = mock.Mock()
 
         with mock.patch("meeting_gui.messagebox.showerror") as show_error:
             app._poll_messages()
@@ -377,13 +412,17 @@ class MeetingGuiTests(unittest.TestCase):
         ])
         self.assertEqual(meetings[1].transcript_path.name, "transcript_raw.md")
 
-    def test_ignores_output_folders_without_a_transcript(self):
+    def test_lists_saved_recordings_without_a_transcript(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             meeting_dir = Path(temporary_dir) / "20260101_120000"
             meeting_dir.mkdir()
-            (meeting_dir / "meeting_audio.wav").touch()
+            self._write_wav(meeting_dir / "meeting_audio.wav", 2)
 
-            self.assertEqual(list_meetings(Path(temporary_dir)), [])
+            meetings = list_meetings(Path(temporary_dir))
+            self.assertEqual(len(meetings), 1)
+            self.assertEqual(meetings[0].title, "20260101_120000")
+            self.assertEqual(meetings[0].duration_seconds, 2)
+            self.assertFalse(meetings[0].transcript_path.exists())
 
     def test_reads_duration_from_mp3_when_wav_is_not_present(self):
         with tempfile.TemporaryDirectory() as temporary_dir:

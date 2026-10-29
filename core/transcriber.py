@@ -2,14 +2,44 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 import difflib
 import os
 from pathlib import Path
 import re
+import sys
+import sysconfig
 from typing import Any
 
+
+def _add_nvidia_dll_directories() -> None:
+    """Expose pip-installed NVIDIA CUDA libraries (cuBLAS, cuDNN) to ctranslate2 on Windows.
+
+    ctranslate2 delay-loads cublas64_12.dll at first GPU inference and does not
+    search the ``nvidia`` pip packages by itself, so without this the first CUDA
+    transcription fails with "Library cublas64_12.dll is not found".
+    """
+
+    if sys.platform != "win32":
+        return
+    try:
+        purelib = Path(sysconfig.get_paths()["purelib"])
+    except (KeyError, OSError):
+        return
+    for bin_dir in sorted(purelib.glob("nvidia/*/bin")):
+        try:
+            os.add_dll_directory(str(bin_dir))
+        except OSError:
+            continue
+
+
+_add_nvidia_dll_directories()
+
 from faster_whisper import WhisperModel
+
+from core.audio_optimizer import AudioOptimizationError, read_mp3_duration
 
 # Transcripts are opened on Windows by double-click (Notepad, Word, editors that
 # default to the ANSI code page). A UTF-8 BOM makes those apps detect UTF-8 so
@@ -55,6 +85,9 @@ class FasterWhisperTranscriber:
 
     def __init__(self, config: TranscriptionConfig) -> None:
         self.config = config
+        # Optional callback invoked as on_progress(processed_seconds, total_seconds)
+        # while faster-whisper consumes segments, so callers can show progress.
+        self.on_progress: Callable[[float, float], None] | None = None
 
     def transcribe(self, audio_path: Path, output_dir: Path) -> TranscriptionResult:
         """Transcribe a WAV file and save text, Markdown, and timestamped segments."""
@@ -75,12 +108,15 @@ class FasterWhisperTranscriber:
         """Transcribe each speaker track separately and merge them by time.
 
         The recorder keeps the microphone (the local user) and the system audio
-        (remote participants) as separate WAVs, so transcribing them one by one
-        labels every segment with who spoke without needing diarization models.
+        (remote participants) as separate WAVs. When diarization is enabled,
+        WhisperX identifies speakers in the system track while the microphone
+        remains labeled as the local user.
         """
 
         usable = [(label, path) for label, path in tracks if path is not None and _has_audio(path)]
-        if self.config.use_whisperx or self.config.diarize or not usable:
+        if self.config.diarize and usable:
+            return self._transcribe_tracks_with_diarization(usable, output_dir, fallback_audio)
+        if self.config.use_whisperx or not usable:
             if fallback_audio is None:
                 raise TranscriptionError("No audio tracks available to transcribe.")
             return self.transcribe(fallback_audio, output_dir)
@@ -108,6 +144,46 @@ class FasterWhisperTranscriber:
         merged.sort(key=lambda item: (item["start"], item["end"]))
         merged = _drop_echo_segments(merged)
         audio_path = fallback_audio or usable[0][1]
+        return self._write_outputs(output_dir, merged, audio_path, language)
+
+    def _transcribe_tracks_with_diarization(
+        self,
+        tracks: list[tuple[str, Path]],
+        output_dir: Path,
+        fallback_audio: Path | None,
+    ) -> TranscriptionResult:
+        participant_track = next(
+            ((label, path) for label, path in tracks if label.lower() == "participantes"),
+            None,
+        )
+        if participant_track is None:
+            if fallback_audio is None:
+                raise TranscriptionError("No participant audio track available for diarization.")
+            return self.transcribe(fallback_audio, output_dir)
+        if not (self.config.hf_token or os.getenv("HF_TOKEN")):
+            raise TranscriptionError(
+                "HF_TOKEN is required for WhisperX diarization. Add a Hugging Face token with access "
+                "to the pyannote/speaker-diarization-3.1 model to your .env file."
+            )
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        model = self._load_model()
+        merged: list[dict[str, Any]] = []
+        language = self.config.language
+        for label, path in tracks:
+            if path == participant_track[1]:
+                continue
+            model, segments, info = self._run_model(model, path)
+            language = getattr(info, "language", language) or language
+            merged.extend(_label_segments(segments, label))
+        del model
+
+        remote_segments, remote_language = self._transcribe_whisperx_segments(participant_track[1])
+        language = remote_language or language
+        merged.extend(_label_diarized_participants(remote_segments))
+        merged.sort(key=lambda item: (item["start"], item["end"]))
+        merged = _drop_echo_segments(merged)
+        audio_path = fallback_audio or participant_track[1]
         return self._write_outputs(output_dir, merged, audio_path, language)
 
     def _transcribe_faster(self, audio_path: Path, output_dir: Path) -> TranscriptionResult:
@@ -138,7 +214,7 @@ class FasterWhisperTranscriber:
         transcribe_kwargs = self._transcribe_kwargs()
         try:
             segments, info = model.transcribe(str(audio_path), **transcribe_kwargs)
-            return model, list(segments), info
+            return model, self._consume_segments(segments, info), info
         except (RuntimeError, ValueError, OSError) as exc:
             # CUDA libraries (for example cublas64_12.dll) can fail lazily on the
             # first real inference rather than when the model is constructed, so
@@ -150,9 +226,21 @@ class FasterWhisperTranscriber:
             model = WhisperModel(self.config.model_size, device="cpu", compute_type="int8")
             try:
                 segments, info = model.transcribe(str(audio_path), **transcribe_kwargs)
-                return model, list(segments), info
+                return model, self._consume_segments(segments, info), info
             except (RuntimeError, ValueError, OSError) as retry_exc:
                 raise TranscriptionError(f"Transcription failed on CPU as well: {retry_exc}") from retry_exc
+
+    def _consume_segments(self, segments: Any, info: Any) -> list[Any]:
+        if self.on_progress is None:
+            return list(segments)
+        total = float(getattr(info, "duration", 0.0) or 0.0)
+        collected: list[Any] = []
+        for segment in segments:
+            collected.append(segment)
+            if total > 0:
+                end = float(getattr(segment, "end", 0.0) or 0.0)
+                self.on_progress(min(end, total), total)
+        return collected
 
     def _write_outputs(
         self,
@@ -175,7 +263,12 @@ class FasterWhisperTranscriber:
         segment_path = output_dir / "transcript_segments.md"
 
         text_path.write_text(text + "\n", encoding=OUTPUT_ENCODING)
-        markdown_path.write_text(self._format_markdown(text, audio_path, language), encoding=OUTPUT_ENCODING)
+        recorded_at = _recording_start(output_dir, audio_path)
+        duration = _audio_duration(audio_path, segments)
+        markdown_path.write_text(
+            self._format_markdown(text, audio_path, language, recorded_at, duration),
+            encoding=OUTPUT_ENCODING,
+        )
         segment_path.write_text(self._format_segments(segments), encoding=OUTPUT_ENCODING)
 
         return TranscriptionResult(
@@ -186,6 +279,11 @@ class FasterWhisperTranscriber:
         )
 
     def _transcribe_with_whisperx(self, audio_path: Path, output_dir: Path) -> TranscriptionResult:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        segments, language = self._transcribe_whisperx_segments(audio_path)
+        return self._write_outputs(output_dir, segments, audio_path, language)
+
+    def _transcribe_whisperx_segments(self, audio_path: Path) -> tuple[list[Any], str]:
         try:
             import whisperx
         except ImportError as exc:  # pragma: no cover - optional dependency path
@@ -193,58 +291,81 @@ class FasterWhisperTranscriber:
                 "WhisperX is not installed. Install it with `pip install whisperx` and configure HF_TOKEN for diarization."
             ) from exc
 
-        output_dir.mkdir(parents=True, exist_ok=True)
         token = self.config.hf_token or os.getenv("HF_TOKEN")
+        if self.config.diarize and not token:
+            raise TranscriptionError(
+                "HF_TOKEN is required for WhisperX diarization. Add a Hugging Face token with access "
+                "to the pyannote diarization models to your .env file."
+            )
         audio = whisperx.load_audio(str(audio_path))
-
         try:
-            model = whisperx.load_model(
-                self.config.model_size,
-                device=self.config.device,
-                compute_type=self.config.compute_type,
+            return self._run_whisperx_pipeline(whisperx, audio, token, self.config.device, self.config.compute_type)
+        except (RuntimeError, ValueError, OSError, AttributeError) as exc:
+            if not (
+                self.config.allow_cpu_fallback
+                and self.config.device != "cpu"
+                and _looks_like_cuda_runtime_error(exc)
+            ):
+                raise TranscriptionError(f"WhisperX transcription failed: {exc}") from exc
+            print(f"WhisperX CUDA transcription failed: {exc}")
+            print("Retrying WhisperX on CPU with int8 compute.")
+            try:
+                return self._run_whisperx_pipeline(whisperx, audio, token, "cpu", "int8")
+            except (RuntimeError, ValueError, OSError, AttributeError) as retry_exc:
+                raise TranscriptionError(
+                    f"WhisperX transcription failed on CPU as well: {retry_exc}"
+                ) from retry_exc
+
+    def _run_whisperx_pipeline(
+        self,
+        whisperx: Any,
+        audio: Any,
+        token: str | None,
+        device: str,
+        compute_type: str,
+    ) -> tuple[list[Any], str]:
+        model = whisperx.load_model(
+            self.config.model_size,
+            device=device,
+            compute_type=compute_type,
+        )
+        result = model.transcribe(
+            audio,
+            batch_size=8,
+            language=self.config.language,
+            task="transcribe",
+        )
+        segments = result["segments"]
+
+        if self.config.diarize:
+            from whisperx.diarize import DiarizationPipeline
+
+            diarize_model = DiarizationPipeline(
+                model_name="pyannote/speaker-diarization-3.1",
+                token=token,
+                device=device,
             )
-            result = model.transcribe(
+            diarize_segments = diarize_model(
                 audio,
-                batch_size=8,
-                language=self.config.language,
-                task="transcribe",
-                initial_prompt=self._effective_prompt(),
+                min_speakers=self.config.min_speakers,
+                max_speakers=self.config.max_speakers,
             )
+            align_model, align_metadata = whisperx.load_align_model(
+                language_code=self.config.language,
+                device=device,
+            )
+            aligned = whisperx.align(
+                segments,
+                align_model,
+                align_metadata,
+                audio,
+                device=device,
+                return_char_alignments=False,
+            )
+            result = whisperx.assign_word_speakers(diarize_segments, aligned)
             segments = result["segments"]
 
-            if self.config.diarize:
-                if not token:
-                    raise TranscriptionError(
-                        "HF_TOKEN is required for WhisperX diarization. Set HF_TOKEN in your environment or config."
-                    )
-                diarize_model = whisperx.DiarizationPipeline(
-                    use_auth_token=token,
-                    device=self.config.device,
-                )
-                diarize_segments = diarize_model(
-                    audio,
-                    min_speakers=self.config.min_speakers,
-                    max_speakers=self.config.max_speakers,
-                )
-                align_model, align_metadata = whisperx.load_align_model(
-                    language_code=self.config.language,
-                    device=self.config.device,
-                )
-                aligned = whisperx.align(
-                    segments,
-                    align_model,
-                    align_metadata,
-                    audio,
-                    device=self.config.device,
-                    return_char_alignments=False,
-                )
-                result = whisperx.assign_word_speakers(diarize_segments, aligned)
-                segments = result["segments"]
-
-        except (RuntimeError, ValueError, OSError, AttributeError) as exc:
-            raise TranscriptionError(f"WhisperX transcription failed: {exc}") from exc
-
-        return self._write_outputs(output_dir, segments, audio_path, self.config.language)
+        return segments, result.get("language", self.config.language)
 
     def _load_model(self) -> WhisperModel:
         os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -262,10 +383,21 @@ class FasterWhisperTranscriber:
             return WhisperModel(self.config.model_size, device="cpu", compute_type="int8")
 
     @staticmethod
-    def _format_markdown(text: str, audio_path: Path, language: str) -> str:
+    def _format_markdown(
+        text: str,
+        audio_path: Path,
+        language: str,
+        recorded_at: datetime | None = None,
+        duration_seconds: float | None = None,
+    ) -> str:
+        details = ""
+        if recorded_at is not None:
+            details += f"**Date:** `{recorded_at:%Y-%m-%d}`  \n**Time:** `{recorded_at:%H:%M:%S}`  \n"
+        if duration_seconds is not None:
+            details += f"**Duration:** `{_format_timestamp(duration_seconds)}`  \n"
         return f"""# Raw Meeting Transcript
 
-**Audio:** `{audio_path.name}`
+{details}**Audio:** `{audio_path.name}`
 **Detected language:** `{language}`
 
 ---
@@ -303,6 +435,45 @@ def _get_segment_speaker(segment: Any) -> str | None:
     return str(speaker) if speaker else None
 
 
+def _label_segments(segments: list[Any], label: str) -> list[dict[str, Any]]:
+    labeled = []
+    for segment in segments:
+        text = _get_segment_text(segment)
+        if text:
+            labeled.append(
+                {
+                    "start": float(_get_value(segment, "start", 0.0)),
+                    "end": float(_get_value(segment, "end", 0.0)),
+                    "text": text,
+                    "speaker": label,
+                }
+            )
+    return labeled
+
+
+def _label_diarized_participants(segments: list[Any]) -> list[dict[str, Any]]:
+    speakers: dict[str, str] = {}
+    labeled = []
+    for segment in sorted(segments, key=lambda item: float(_get_value(item, "start", 0.0))):
+        text = _get_segment_text(segment)
+        if not text:
+            continue
+        speaker = _get_segment_speaker(segment)
+        if speaker:
+            if speaker not in speakers:
+                speakers[speaker] = f"Participante {len(speakers) + 1}"
+            speaker = speakers[speaker]
+        labeled.append(
+            {
+                "start": float(_get_value(segment, "start", 0.0)),
+                "end": float(_get_value(segment, "end", 0.0)),
+                "text": text,
+                "speaker": speaker or "Participante",
+            }
+        )
+    return labeled
+
+
 def _has_audio(path: Path) -> bool:
     """Return True when a WAV exists and holds more than its 44-byte header."""
 
@@ -310,6 +481,41 @@ def _has_audio(path: Path) -> bool:
         return path.exists() and path.stat().st_size > 44
     except OSError:
         return False
+
+
+def _recording_start(output_dir: Path, audio_path: Path) -> datetime | None:
+    """Recording start time from the meeting folder name, else the audio file's timestamp."""
+
+    try:
+        return datetime.strptime(output_dir.name, "%Y%m%d_%H%M%S")
+    except ValueError:
+        pass
+    try:
+        return datetime.fromtimestamp(audio_path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def _audio_duration(audio_path: Path, segments: list[Any]) -> float | None:
+    """Audio length in seconds, falling back to the end of the last transcribed segment."""
+
+    try:
+        return read_mp3_duration(audio_path)
+    except AudioOptimizationError:
+        pass
+    ends = [float(_get_value(segment, "end", 0.0) or 0.0) for segment in segments]
+    return max(ends) if ends and max(ends) > 0 else None
+
+
+def _looks_like_cuda_runtime_error(exc: BaseException) -> bool:
+    text = str(exc).casefold()
+    return (
+        "torch not compiled with cuda enabled" in text
+        or "cuda" in text and "not available" in text
+        or "cublas" in text
+        or "cudnn" in text
+        or "cuda error" in text
+    )
 
 
 def _normalize_for_compare(text: str) -> str:

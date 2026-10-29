@@ -19,7 +19,54 @@ python main.py --gui
 
 The window lets you choose the WASAPI output and microphone, start and stop recording, and monitor each source's live audio level and meeting duration. It reports when a source is silent or unusually quiet. The interface uses a light palette and Segoe UI. When minimized during a recording, a small status window shows the elapsed time and can restore the main window. Transcription and the optional summary/analysis start after recording stops; transcription is not live. The summary checkbox is enabled by default and uses the provider configured in `.env`.
 
-The **Reuniones** tab lists completed meetings with a locally derived title, date, and recorded audio duration. Select a meeting and choose **Cambiar nombre** to set a manual title; the override is saved in `meeting_title.txt` inside that meeting's output folder and remains after restarting the app. Otherwise, titles are taken from the transcript locally, without another AI request. Select a meeting to preview its `transcript_raw.md` file and copy its contents; use **Abrir archivo MD** to open it externally. **Ver resumen** opens `meeting_report.md` when one was generated. Use **Actualizar** to refresh the list.
+WASAPI device indexes can change when audio devices connect or disconnect. At
+recording start, the app resolves the selected output again by its full name
+using the same audio engine that opens the stream. If that output has disappeared
+or cannot be identified uniquely, recording fails explicitly instead of switching
+to another output. Click **Actualizar dispositivos**, select the output used by
+Teams and your microphone, then retry.
+
+If an audio device disconnects or a stream fails during shutdown, the app attempts
+to close every capture source and finalize both raw WAV files before reporting
+the error or attempting MP3 optimization. Captured audio may be incomplete; a
+failed capture is not presented as a completed meeting. A loopback read failure
+is logged and reported when recording stops. No missing audio is reconstructed.
+
+The **Reuniones** tab lists completed meetings and saved recordings awaiting
+transcription, with their title, date, and recorded audio duration. Pending
+recordings show **Pendiente** in the transcription column and use the folder name
+until a transcript or manual title exists. Without mixed audio, duration is the
+longest available source track, not a guarantee that every source was captured
+for that long. Select a meeting and choose **Cambiar nombre** to set a manual
+title; the override is saved in `meeting_title.txt` inside that meeting's output
+folder and remains after restarting the app. Otherwise, titles are taken from
+the transcript locally, without another AI request. Select a meeting to preview
+its `transcript_raw.md` file and copy its contents; use **Abrir archivo MD** to open
+it externally. **Ver resumen** opens `meeting_report.md` when one was generated.
+Use **Actualizar** to refresh the list.
+
+#### Recovering a recording without a transcript
+
+1. Open **Reuniones**, click **Actualizar**, and select a **Pendiente** recording.
+2. Click **Transcribir grabación** and confirm the listed audio files.
+3. Wait for local processing to finish. The library refreshes and opens the
+   transcript preview; `transcript_raw.txt`, `transcript_raw.md`, and
+   `transcript_segments.md` are saved in the original meeting folder.
+
+Recovery uses the configured Whisper model, language, GPU/CPU fallback, glossary,
+and participant diarization settings. A microphone-only recording is transcribed
+as **Yo** without participant diarization. It prefers separate microphone/system
+tracks (WAV, or MP3 when WAV is absent), avoiding duplicate derived system tracks;
+if only `meeting_audio.wav` or `meeting_audio.mp3` exists, it uses that mix.
+Only captured audio can be recovered; interrupted recordings can be incomplete.
+Recovery does not record again, generate summaries, call the summary provider,
+optimize audio, or delete/replace original audio. Existing Markdown transcripts
+are not overwritten. If processing fails, the error is shown and the recording
+can be selected again for a retry.
+
+Recording, audio optimization, device refresh, another transcription, and app
+exit are blocked during processing. Do not process or modify the same meeting
+from another app instance at the same time.
 
 To retry storage optimization after fixing FFmpeg, select a meeting with remaining WAV files and click **Optimizar / Reintentar MP3**. Confirm the conversion; it runs in the background without repeating transcription or summaries. The result and any warnings appear in the library. Recording, device refresh, and application exit are blocked while optimization runs. The action is unavailable during recording or post-processing. Do not optimize the same meeting from multiple app instances.
 
@@ -75,7 +122,7 @@ an installer or standalone EXE is not provided.
 
 #### Transcription and summaries
 
-For NVIDIA/CUDA acceleration, install a PyTorch/CUDA stack compatible with your driver and GPU before using `faster-whisper`. The app defaults to `device="cuda"` and `compute_type="float16"`, with CPU fallback enabled through configuration.
+For NVIDIA/CUDA acceleration, install a PyTorch/CUDA stack compatible with your driver and GPU before using `faster-whisper`. The app defaults to `device="cuda"` and `compute_type="float16"`, with CPU fallback enabled through configuration. If WhisperX/diarization fails because CUDA is unavailable (for example, `Torch not compiled with CUDA enabled`), the app retries once on CPU with `int8` when `WHISPER_ALLOW_CPU_FALLBACK=true`.
 
 Copy `.env.example` to `.env` and add your OpenRouter key to enable summaries:
 
@@ -88,13 +135,57 @@ WHISPER_MODEL=large-v3
 WHISPER_DEVICE=cuda
 WHISPER_COMPUTE_TYPE=float16
 WHISPER_ALLOW_CPU_FALLBACK=true
+WHISPER_ENABLE_DIARIZATION=true
 MEIK_LANGUAGE=es
 HF_HUB_DISABLE_SYMLINKS_WARNING=1
-# Optional, only for higher Hugging Face download limits:
+# Required for diarization: accept the pyannote/speaker-diarization-3.1,
+# pyannote/segmentation-3.0, and pyannote/speaker-diarization-community-1
+# model terms on Hugging Face and create a read token:
 # HF_TOKEN=your_huggingface_token_here
 ```
 
+The desktop assistant diarizes remote voices in the system-audio track and
+keeps microphone speech labeled as **Yo**. It assigns temporary labels such as
+**Participante 1** and **Participante 2** for each meeting; these are not
+real-world identity recognition and are not remembered across meetings.
+WhisperX diarization requires `HF_TOKEN` with access to the
+`pyannote/speaker-diarization-3.1`, `pyannote/segmentation-3.0`, and
+`pyannote/speaker-diarization-community-1` models. The last model is also
+requested by the current `pyannote.audio` dependency. If you do not want
+diarization, set `WHISPER_ENABLE_DIARIZATION=false`. Restart the app after
+changing `.env`.
+
 Recording and transcription work without an OpenRouter key. Only the optional summary and meeting analysis send transcript text to OpenRouter. To avoid external processing, uncheck the summary option in the desktop panel or pass `--no-summary` in CLI mode.
+
+OpenRouter requests disable optional model reasoning so the output budget is used
+for report text. Fragment extraction allows 1200 output tokens, final reports and
+analyses 4096, and optional cleanup 2048. If a provider returns
+`finish_reason=length`, even with nonempty text, the app discards that incomplete
+response, logs a warning and retries the same request once with four times the
+original token limit (at least 4096). If it is still truncated, generation fails
+explicitly without writing/replacing the report. Truncated intermediate fragments
+are never passed to the final report. This retry can increase API usage/cost.
+Internal reasoning is never used as a substitute for a report.
+Other empty responses are not retried. If generation still fails, the error
+includes the model, finish reason, and available output/reasoning token counts;
+provider errors returned inside HTTP 200 responses are also reported explicitly.
+Restart the desktop app after updating to load these changes.
+
+OpenRouter receives the actual contents of `whisper_glossary.txt` for extraction,
+reports, analysis, comparisons, and optional cleanup, using the same
+`WHISPER_GLOSSARY` / `WHISPER_GLOSSARY_PATH` overrides as transcription.
+It is instructed to use canonical spellings only when the context supports the
+same term, leave ambiguous names uncertain, and distinguish explicit commitments
+from suggestions. This guides generation; it is not a guarantee of factual
+accuracy. Existing raw transcripts and previously generated reports are not
+automatically corrected: regenerate reports to apply the glossary.
+For deterministic spelling corrections, glossary lines can use
+`Canonical name | incorrect variant, another variant` (for example,
+`Aquabim | Aquavim`). Whisper receives only canonical names. OpenRouter normalizes
+these explicit aliases case-insensitively at whole-term boundaries before requests
+and after responses, without modifying the raw transcript. No fuzzy replacements
+or company/acronym equivalences are inferred. `WHISPER_GLOSSARY` overrides the file
+with plain prompt text and does not load its alias mappings.
 
 The first transcription may download the `faster-whisper` model from Hugging Face. An unauthenticated HF Hub warning is normal; configure `HF_TOKEN` only if downloads are rate-limited or slow. The Windows symlink cache warning is harmless and disabled by default in the app.
 

@@ -7,8 +7,10 @@ import queue
 import threading
 import time
 import wave
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import sounddevice as sd
@@ -16,6 +18,9 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from core.capture_quality import ACTIVITY_RMS, LOOPBACK_STALL_SECONDS, VoiceBandDetector
+
+if TYPE_CHECKING:  # imported lazily at runtime to avoid a circular import
+    from core.wasapi_loopback import LoopbackDevice, WasapiLoopbackRecorder
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +48,7 @@ class RecordingResult:
     system_stalled_seconds: float = 0.0
     system_reconnects: int = 0
     dropped_blocks: int = 0
+    input_overflows: int = 0
 
 
 class AudioChunkWriter:
@@ -136,8 +142,8 @@ class MeetingAudioRecorder:
         self.stall_seconds = stall_seconds
         self._streams: list[sd.InputStream] = []
         self._writers: list[AudioChunkWriter] = []
-        self._loopback = None
-        self._loopback_device = None
+        self._loopback: WasapiLoopbackRecorder | None = None
+        self._loopback_device: LoopbackDevice | None = None
         self._started_at: float | None = None
         self._system_raw_path: Path | None = None
         self._microphone_raw_path: Path | None = None
@@ -158,6 +164,7 @@ class MeetingAudioRecorder:
         self._last_system_stall_seconds = 0.0
         self._last_system_reconnects = 0
         self._dropped_blocks = 0
+        self._input_overflows = 0
         self._voice_detectors: dict[str, VoiceBandDetector] = {}
 
     def levels(self) -> dict[str, float]:
@@ -449,6 +456,7 @@ class MeetingAudioRecorder:
         self._last_system_stall_seconds = 0.0
         self._last_system_reconnects = 0
         self._dropped_blocks = 0
+        self._input_overflows = 0
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._system_raw_path = self.output_dir / "system_raw.wav"
         self._microphone_raw_path = self.output_dir / "microphone_raw.wav"
@@ -516,6 +524,7 @@ class MeetingAudioRecorder:
             system_stalled_seconds=self._last_system_stall_seconds,
             system_reconnects=self._last_system_reconnects,
             dropped_blocks=self._dropped_blocks,
+            input_overflows=self._input_overflows,
         )
 
     def _stop_capture(self) -> None:
@@ -663,7 +672,9 @@ class MeetingAudioRecorder:
             f"Tried sample rates {sample_rates} and channels {channel_counts}."
         )
 
-    def _make_callback(self, writer: AudioChunkWriter, label: str, sample_rate: int) -> sd.CallbackFlags:
+    def _make_callback(
+        self, writer: AudioChunkWriter, label: str, sample_rate: int
+    ) -> Callable[[np.ndarray, int, object, sd.CallbackFlags], None]:
         def callback(
             indata: np.ndarray,
             _frames: int,
@@ -672,10 +683,12 @@ class MeetingAudioRecorder:
         ) -> None:
             if status:
                 print(f"Audio warning ({label}): {status}")
+                if status.input_overflow:
+                    self._input_overflows += 1
             writer.write(indata)
             self.record_level(label, indata, sample_rate)
 
-        return callback  # type: ignore[return-value]
+        return callback
 
     def record_level(self, label: str, indata: np.ndarray, sample_rate: int | None = None) -> None:
         """Track the peak amplitude seen for a source since the last ``levels()`` call.

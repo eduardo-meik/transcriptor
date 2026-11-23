@@ -10,7 +10,7 @@ from unittest import mock
 
 import main
 import meeting_gui
-from core.capture_quality import LOOPBACK_STALL_SECONDS, capture_warnings
+from core.capture_quality import capture_warnings
 from core.audio_optimizer import AudioOptimizationReport
 from meeting_gui import (
     AudioOptimizationComplete,
@@ -76,6 +76,7 @@ class MeetingGuiTests(unittest.TestCase):
                 app._recorder.stop.return_value.system_stalled_seconds = 0.0
                 app._recorder.stop.return_value.system_reconnects = 0
                 app._recorder.stop.return_value.dropped_blocks = 0
+                app._recorder.stop.return_value.input_overflows = 0
                 transcript = mock.Mock(text="Synthetic meeting", markdown_path=output_dir / "transcript_raw.md")
                 order = []
                 transcriber = mock.Mock()

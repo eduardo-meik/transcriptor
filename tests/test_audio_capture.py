@@ -30,7 +30,7 @@ from core.audio_recorder import (
     looks_like_system_capture_device,
     pad_to_length,
 )
-from core.capture_quality import VoiceBandDetector, loopback_reconnect_warning
+from core.capture_quality import VoiceBandDetector, input_overflow_warning, loopback_reconnect_warning
 
 HOST_APIS = [
     {"name": "MME", "default_input_device": 1, "default_output_device": 4},
@@ -679,6 +679,14 @@ class LoopbackReconnectWarningTests(unittest.TestCase):
 
     def test_uses_the_plural_for_many_reconnects(self):
         self.assertIn("4 veces", loopback_reconnect_warning(4) or "")
+
+
+class InputOverflowWarningTests(unittest.TestCase):
+    def test_no_warning_without_overflows(self):
+        self.assertIsNone(input_overflow_warning(0))
+
+    def test_reports_the_overflow_count(self):
+        self.assertIn("3 desbordamientos", input_overflow_warning(3) or "")
 
 
 if __name__ == "__main__":

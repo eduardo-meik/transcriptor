@@ -15,6 +15,7 @@ from core.capture_quality import (
     LOOPBACK_STALL_SECONDS,
     audio_drop_warning,
     capture_warnings,
+    input_overflow_warning,
     loopback_reconnect_warning,
     loopback_stall_warning,
 )
@@ -106,6 +107,7 @@ def report_capture_quality(
     stall_seconds: float = LOOPBACK_STALL_SECONDS,
     reconnects: int = 0,
     dropped_blocks: int = 0,
+    overflows: int = 0,
 ) -> None:
     """Report the recorded signal level and warn when a channel captured nothing.
 
@@ -132,6 +134,9 @@ def report_capture_quality(
     drop_warning = audio_drop_warning(dropped_blocks)
     if drop_warning:
         warnings.append(drop_warning)
+    overflow_warning = input_overflow_warning(overflows)
+    if overflow_warning:
+        warnings.append(overflow_warning)
 
     print(f"Niveles grabados: sistema {_db_label(system_peak)} | microfono {_db_label(microphone_peak)}")
     if not warnings:
@@ -345,6 +350,7 @@ def main() -> int:
             config.loopback_stall_seconds,
             recording.system_reconnects,
             recording.dropped_blocks,
+            recording.input_overflows,
         )
 
         transcriber = FasterWhisperTranscriber(transcriber_config)

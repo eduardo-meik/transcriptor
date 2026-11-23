@@ -16,6 +16,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import soundfile as sf
@@ -149,12 +150,12 @@ class WasapiLoopbackRecorder:
         self._raw_path = output_dir / "system_loopback_raw.wav"
         self._mono_path = output_dir / "system_loopback.wav"
         self._writer: AudioChunkWriter | None = None
-        self._stream = None
-        self._engine = None
+        self._stream: Any = None
+        self._engine: Any = None
         self._thread: threading.Thread | None = None
         self._watchdog: threading.Thread | None = None
         self._stream_lock = threading.Lock()
-        self._pyaudio = None
+        self._pyaudio: Any = None
         self._reopen_requested = False
         self._reconnect_attempts = 0
         self._reconnects = 0
@@ -385,9 +386,8 @@ class WasapiLoopbackRecorder:
                 # starved; sleeping keeps this from becoming a busy wait.
                 time.sleep(0.01)
                 continue
-            audio = np.frombuffer(raw, dtype=np.float32)
-            if channels > 1:
-                audio = audio.reshape(-1, channels)
+            frames = np.frombuffer(raw, dtype=np.float32)
+            audio: np.ndarray = frames.reshape(-1, channels) if channels > 1 else frames
             self._writer.write(audio)
 
             mono = audio.mean(axis=1) if audio.ndim > 1 else audio

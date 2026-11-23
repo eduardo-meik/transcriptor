@@ -12,7 +12,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 import whisper
-from datetime import datetime
 
 
 # Supported formats
@@ -66,7 +65,7 @@ def extract_audio_from_video(video_path, output_audio_path=None):
         ]
         
         # Run FFmpeg with minimal output
-        result = subprocess.run(
+        subprocess.run(
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -74,7 +73,7 @@ def extract_audio_from_video(video_path, output_audio_path=None):
             check=True
         )
         
-        print(f"✓ Audio extracted successfully")
+        print("✓ Audio extracted successfully")
         return output_audio_path
         
     except subprocess.CalledProcessError as e:
@@ -267,7 +266,7 @@ Model sizes (from fastest/least accurate to slowest/most accurate):
             audio_to_transcribe = media_path
             
         else:
-            print(f"Error: Unsupported file format", file=sys.stderr)
+            print("Error: Unsupported file format", file=sys.stderr)
             print(f"Supported video formats: {', '.join(VIDEO_FORMATS)}", file=sys.stderr)
             print(f"Supported audio formats: {', '.join(AUDIO_FORMATS)}", file=sys.stderr)
             sys.exit(1)
@@ -296,7 +295,7 @@ Model sizes (from fastest/least accurate to slowest/most accurate):
         if temp_audio_file and os.path.exists(temp_audio_file):
             try:
                 os.remove(temp_audio_file)
-                print(f"Cleaned up temporary files")
+                print("Cleaned up temporary files")
             except Exception as e:
                 print(f"Warning: Could not delete temporary file {temp_audio_file}: {e}")
 

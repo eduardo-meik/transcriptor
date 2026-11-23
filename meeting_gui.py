@@ -32,6 +32,7 @@ from core.capture_quality import (
     VERY_LOW_PEAK,
     audio_drop_warning,
     capture_warnings,
+    input_overflow_warning,
     loopback_reconnect_warning,
     loopback_stall_warning,
 )
@@ -946,7 +947,7 @@ class MeetingControlApp:
             self._refresh_meetings()
             return
         try:
-            os.startfile(entry.transcript_path)  # type: ignore[attr-defined]
+            os.startfile(entry.transcript_path)
         except OSError as exc:
             logger.exception("Could not open meeting transcript %s", entry.transcript_path)
             messagebox.showerror("No se pudo abrir el archivo", str(exc), parent=self.root)
@@ -961,7 +962,7 @@ class MeetingControlApp:
             self._refresh_meetings()
             return
         try:
-            os.startfile(entry.summary_path)  # type: ignore[attr-defined]
+            os.startfile(entry.summary_path)
         except OSError as exc:
             logger.exception("Could not open meeting summary %s", entry.summary_path)
             messagebox.showerror("No se pudo abrir el resumen", str(exc), parent=self.root)
@@ -1255,6 +1256,9 @@ class MeetingControlApp:
             drop_warning = audio_drop_warning(recording.dropped_blocks)
             if drop_warning:
                 warnings.append(drop_warning)
+            overflow_warning = input_overflow_warning(recording.input_overflows)
+            if overflow_warning:
+                warnings.append(overflow_warning)
             self._messages.put(CaptureSaved(recording.mixed_wav, warnings))
             transcriber = self._create_transcriber(diarize=self.config.enable_diarization)
             self._messages.put(
@@ -1651,7 +1655,7 @@ class MeetingControlApp:
 
     def _open_output_folder(self) -> None:
         if self._output_dir is not None and self._output_dir.exists():
-            os.startfile(self._output_dir)  # type: ignore[attr-defined]
+            os.startfile(self._output_dir)
 
     def _on_close(self) -> None:
         if self._state == "recording":

@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 
 from core.audio_recorder import AudioDeviceSelection, AudioRecorderError, MeetingAudioRecorder
-from core.capture_quality import capture_warnings
+from core.capture_quality import LOOPBACK_STALL_SECONDS, capture_warnings, loopback_stall_warning
 from core.config import load_config
 from core.summarizer import MeetingSummarizer, SummaryConfig, SummaryError
 from core.transcriber import FasterWhisperTranscriber, TranscriptionConfig, TranscriptionError
@@ -38,15 +38,20 @@ def _run_recording_status(
     recorder: MeetingAudioRecorder,
     stop_event: threading.Event,
     max_seconds: float = 0.0,
+    silence_stop_seconds: float = 0.0,
+    stall_seconds: float = LOOPBACK_STALL_SECONDS,
 ) -> None:
     """Show a live recording indicator until the user stops the capture.
 
     The indicator makes it obvious that recording is in progress and whether each
     source is actually receiving signal, which is the fastest way to notice a
-    muted endpoint or a wrong capture device.
+    muted endpoint or a wrong capture device. It also stops the capture once the
+    silence limit is reached, so a forgotten recording does not grow for hours
+    after the meeting ended.
     """
 
     frame = 0
+    stopped_for_silence = False
     try:
         while not stop_event.is_set():
             time.sleep(0.25)
@@ -54,23 +59,44 @@ def _run_recording_status(
             levels = recorder.levels()
             stamp = f"{int(elapsed) // 60:02d}:{int(elapsed) % 60:02d}"
             remaining = f" / {max_seconds:.0f}s" if max_seconds else ""
+            silence = recorder.silence_seconds() if silence_stop_seconds > 0 else 0.0
+            silence_note = f"sin audio {int(silence) // 60:02d}:{int(silence) % 60:02d}  " if silence >= 60 else ""
+            stalled = recorder.system_stalled_seconds()
+            stall_note = (
+                f"SIN DATOS DE SISTEMA hace {int(stalled) // 60:02d}:{int(stalled) % 60:02d}  "
+                if stalled >= stall_seconds
+                else ""
+            )
             sys.stdout.write(
                 f"\r REC {SPINNER[frame % 4]} {stamp}{remaining}  "
                 f"sistema {_db(levels.get('system', 0.0))} dBFS  "
                 f"microfono {_db(levels.get('microphone', 0.0))} dBFS  "
-                f"[Enter para detener]   "
+                f"{stall_note}{silence_note}[Enter para detener]   "
             )
             sys.stdout.flush()
             frame += 1
             if max_seconds and elapsed >= max_seconds:
                 break
+            if silence_stop_seconds > 0 and recorder.silence_autostop_due(silence_stop_seconds):
+                stopped_for_silence = True
+                break
     except KeyboardInterrupt:
         pass
-    sys.stdout.write("\r" + " " * 84 + "\r")
+    sys.stdout.write("\r" + " " * 150 + "\r")
     sys.stdout.flush()
+    if stopped_for_silence:
+        print(
+            f"Sin audio durante {silence_stop_seconds / 60:.0f} min: "
+            "se detiene la grabacion automaticamente."
+        )
 
 
-def report_capture_quality(recorder: MeetingAudioRecorder, system_only: bool) -> None:
+def report_capture_quality(
+    recorder: MeetingAudioRecorder,
+    system_only: bool,
+    duration_seconds: float = 0.0,
+    stall_seconds: float = LOOPBACK_STALL_SECONDS,
+) -> None:
     """Report the recorded signal level and warn when a channel captured nothing.
 
     A silent channel is otherwise invisible: the WAV is still produced and the
@@ -83,6 +109,13 @@ def report_capture_quality(recorder: MeetingAudioRecorder, system_only: bool) ->
     microphone_peak = peaks.get("microphone", 0.0)
 
     warnings = capture_warnings(peaks, system_only)
+    stall_warning = loopback_stall_warning(
+        recorder.system_stalled_seconds(),
+        duration_seconds or recorder.elapsed_seconds(),
+        stall_seconds,
+    )
+    if stall_warning:
+        warnings.append(stall_warning)
 
     print(f"Niveles grabados: sistema {_db_label(system_peak)} | microfono {_db_label(microphone_peak)}")
     if not warnings:
@@ -152,6 +185,15 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=0.0,
         help="Auto-start and stop recording after N seconds (0 = manual Enter control).",
+    )
+    parser.add_argument(
+        "--silence-stop-minutes",
+        type=float,
+        default=None,
+        help=(
+            "Stop recording after N minutes without audio (0 disables it). "
+            "Defaults to MEIK_SILENCE_AUTOSTOP_MINUTES, or 10 minutes."
+        ),
     )
     parser.add_argument("--gui", action="store_true", help="Open the desktop meeting-control window.")
     return parser.parse_args()
@@ -249,11 +291,24 @@ def main() -> int:
 
         stop_event = threading.Event()
         _start_stop_watcher(stop_event)
-        _run_recording_status(recorder, stop_event, args.duration)
+        silence_stop_seconds = (
+            config.silence_autostop_seconds
+            if args.silence_stop_minutes is None
+            else max(0.0, args.silence_stop_minutes * 60.0)
+        )
+        _run_recording_status(
+            recorder,
+            stop_event,
+            args.duration,
+            silence_stop_seconds,
+            config.loopback_stall_seconds,
+        )
 
         recording = recorder.stop()
         print(f"Saved mixed audio: {recording.mixed_wav}")
-        report_capture_quality(recorder, args.system_only)
+        report_capture_quality(
+            recorder, args.system_only, recording.duration_seconds, config.loopback_stall_seconds
+        )
 
         transcriber = FasterWhisperTranscriber(transcriber_config)
         if transcriber_config.use_whisperx or transcriber_config.diarize:

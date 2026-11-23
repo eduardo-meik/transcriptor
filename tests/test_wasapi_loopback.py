@@ -9,6 +9,7 @@ import numpy as np
 import soundfile as sf
 
 from core.audio_recorder import AudioChunkWriter, AudioRecorderError, MeetingAudioRecorder
+from core.capture_quality import VoiceBandDetector
 from core.wasapi_loopback import LoopbackDevice, WasapiLoopbackRecorder
 
 
@@ -293,6 +294,57 @@ class CaptureShutdownTests(unittest.TestCase):
             recorder._pump()
         self.assertIsNone(recorder._capture_error)
         log.assert_not_called()
+
+    def _pump_blocks(self, blocks: list[np.ndarray]) -> WasapiLoopbackRecorder:
+        recorder = WasapiLoopbackRecorder(Path("."))
+        recorder.device = device(21, "AirPods")
+        recorder._voice_detector = VoiceBandDetector(48_000)
+        stream = recorder._stream = mock.Mock()
+        recorder._writer = mock.Mock()
+        payloads = [block.astype(np.float32).tobytes() for block in blocks]
+
+        def read(*_args, **_kwargs):
+            if payloads:
+                return payloads.pop(0)
+            recorder._stop_flag.set()
+            return b""
+
+        stream.read.side_effect = read
+        recorder._pump()
+        return recorder
+
+    def test_pump_marks_loopback_audio_as_activity(self):
+        recorder = self._pump_blocks([np.full((1024, 2), 0.3, dtype=np.float32)])
+
+        self.assertIsNotNone(recorder.last_activity_at())
+
+    def test_pump_leaves_loopback_silence_without_activity(self):
+        recorder = self._pump_blocks([np.zeros((1024, 2), dtype=np.float32)])
+
+        self.assertIsNone(recorder.last_activity_at())
+
+    def test_pump_marks_voice_only_for_speech_band_audio(self):
+        times = np.arange(1024) / 48_000
+        voice = np.tile((0.3 * np.sin(2 * np.pi * 500 * times))[:, None], (1, 2)).astype(np.float32)
+        high_tone = np.tile((0.3 * np.sin(2 * np.pi * 9_000 * times))[:, None], (1, 2)).astype(np.float32)
+
+        self.assertIsNotNone(self._pump_blocks([voice]).last_voice_at())
+        self.assertIsNone(self._pump_blocks([high_tone]).last_voice_at())
+
+    def test_pump_only_resets_the_stall_clock_when_data_arrives(self):
+        recorder = WasapiLoopbackRecorder(Path("."))
+        recorder._started_at = 100.0
+        with mock.patch("core.wasapi_loopback.time.monotonic", return_value=130.0):
+            self.assertEqual(recorder.stalled_seconds(), 30.0)
+
+        recorder._last_block_at = 132.0
+        with mock.patch("core.wasapi_loopback.time.monotonic", return_value=140.0):
+            self.assertEqual(recorder.stalled_seconds(), 8.0)
+
+    def test_delivered_block_keeps_the_stall_clock_current(self):
+        recorder = self._pump_blocks([np.zeros((1024, 2), dtype=np.float32)])
+
+        self.assertLess(recorder.stalled_seconds(), 1.0)
 
     def test_successful_stop_still_mixes_finalized_wavs(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -28,6 +29,7 @@ from core.audio_recorder import (
     looks_like_system_capture_device,
     pad_to_length,
 )
+from core.capture_quality import VoiceBandDetector
 
 HOST_APIS = [
     {"name": "MME", "default_input_device": 1, "default_output_device": 4},
@@ -325,21 +327,262 @@ class SessionPeakTests(unittest.TestCase):
         self.assertEqual(recorder.session_peaks()["system"], 0.0)
 
 
+class SilenceAutostopTests(unittest.TestCase):
+    """The silence auto-stop is what bounds a recording nobody stopped.
+
+    Without it a meeting that ended kept writing system-loopback silence for
+    hours, so these cover the boundary between "the meeting is running" and
+    "the meeting is over".
+    """
+
+    def setUp(self):
+        self.clock = 1_000.0
+        patcher = mock.patch("core.audio_recorder.time.monotonic", side_effect=lambda: self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.recorder = MeetingAudioRecorder(output_dir=Path("."))
+
+    def start_recording(self) -> None:
+        self.recorder._started_at = self.clock
+
+    def advance(self, seconds: float) -> None:
+        self.clock += seconds
+
+    def speak(self, amplitude: float = 0.2) -> None:
+        self.recorder.record_level("microphone", np.full(160, amplitude, dtype=np.float32))
+
+    def test_never_stops_a_recording_that_captured_no_audio(self):
+        self.start_recording()
+        self.advance(3_600)
+
+        self.assertFalse(self.recorder.has_audio_activity())
+        self.assertGreaterEqual(self.recorder.silence_seconds(), 3_600)
+        self.assertFalse(self.recorder.silence_autostop_due(600.0))
+
+    def test_audio_restarts_the_silence_clock(self):
+        self.start_recording()
+        self.advance(500)
+        self.speak()
+        self.advance(500)
+
+        self.assertTrue(self.recorder.has_audio_activity())
+        self.assertAlmostEqual(self.recorder.silence_seconds(), 500.0)
+        self.assertFalse(self.recorder.silence_autostop_due(600.0))
+
+    def test_stops_after_the_timeout_without_audio(self):
+        self.start_recording()
+        self.speak()
+        self.advance(601)
+
+        self.assertTrue(self.recorder.silence_autostop_due(600.0))
+
+    def test_low_noise_does_not_count_as_audio(self):
+        self.start_recording()
+        self.speak(0.001)
+        self.advance(601)
+
+        self.assertFalse(self.recorder.has_audio_activity())
+        self.assertFalse(self.recorder.silence_autostop_due(600.0))
+
+    def test_zero_timeout_disables_the_autostop(self):
+        self.start_recording()
+        self.speak()
+        self.advance(3_600)
+
+        self.assertFalse(self.recorder.silence_autostop_due(0.0))
+
+    def test_loopback_audio_counts_as_activity(self):
+        loopback = mock.Mock()
+        loopback.last_activity_at.side_effect = lambda: self.clock
+        self.recorder._loopback = loopback
+        self.start_recording()
+        self.advance(601)
+
+        self.assertTrue(self.recorder.has_audio_activity())
+        self.assertFalse(self.recorder.silence_autostop_due(600.0))
+
+    def test_idle_recorder_reports_no_silence(self):
+        self.advance(3_600)
+
+        self.assertEqual(self.recorder.silence_seconds(), 0.0)
+        self.assertFalse(self.recorder.silence_autostop_due(600.0))
+
+
+class _SilenceStubRecorder:
+
+    def __init__(self, due_after_polls: int) -> None:
+        self.polls = 0
+        self.due_after_polls = due_after_polls
+
+    def elapsed_seconds(self) -> float:
+        return float(self.polls)
+
+    def levels(self) -> dict[str, float]:
+        return {"system": 0.0, "microphone": 0.0}
+
+    def silence_seconds(self) -> float:
+        return float(self.polls) * 60.0
+
+    def silence_autostop_due(self, timeout_seconds: float) -> bool:
+        self.polls += 1
+        return self.polls > self.due_after_polls
+
+    def system_stalled_seconds(self) -> float:
+        return 0.0
+
+    def record_level(self, *_args) -> None:
+        pass
+
+
+class RecordingStatusLoopTests(unittest.TestCase):
+    def test_loop_exits_and_reports_when_silence_limit_is_reached(self):
+        recorder = _SilenceStubRecorder(due_after_polls=2)
+        stream = io.StringIO()
+        with (
+            mock.patch("sys.stdout", stream),
+            mock.patch("main.time.sleep"),
+        ):
+            main._run_recording_status(
+                recorder,  # type: ignore[arg-type]
+                threading.Event(),
+                max_seconds=0.0,
+                silence_stop_seconds=600.0,
+            )
+
+        self.assertIn("se detiene la grabacion automaticamente", stream.getvalue())
+
+
+class VoiceBandDetectorTests(unittest.TestCase):
+    """The "does the meeting continue?" prompt has to react to voice, not to noise."""
+
+    sample_rate = 48_000
+
+    def tone(self, frequency: float, amplitude: float = 0.3, seconds: float = 0.02) -> np.ndarray:
+        samples = int(self.sample_rate * seconds)
+        times = np.arange(samples) / self.sample_rate
+        return (amplitude * np.sin(2 * np.pi * frequency * times)).astype(np.float32)
+
+    def test_speech_band_tone_counts_as_voice(self):
+        detector = VoiceBandDetector(self.sample_rate)
+
+        self.assertTrue(detector.is_voice(self.tone(500)))
+
+    def test_high_frequency_tone_is_not_voice(self):
+        detector = VoiceBandDetector(self.sample_rate)
+
+        self.assertFalse(detector.is_voice(self.tone(9_000)))
+
+    def test_broadband_noise_is_not_voice(self):
+        detector = VoiceBandDetector(self.sample_rate)
+        noise = np.random.default_rng(7).normal(0.0, 0.05, int(self.sample_rate * 0.02)).astype(np.float32)
+
+        self.assertFalse(detector.is_voice(noise))
+
+    def test_quiet_speech_band_tone_is_not_voice(self):
+        detector = VoiceBandDetector(self.sample_rate)
+
+        self.assertFalse(detector.is_voice(self.tone(500, amplitude=0.001)))
+
+    def test_short_blocks_are_ignored(self):
+        detector = VoiceBandDetector(self.sample_rate)
+
+        self.assertFalse(detector.is_voice(np.zeros(8, dtype=np.float32)))
+
+
+class RecorderVoiceTrackingTests(unittest.TestCase):
+    """Voice silence drives the continuity prompt; energy silence drives the auto-stop."""
+
+    def setUp(self):
+        self.clock = 1_000.0
+        patcher = mock.patch("core.audio_recorder.time.monotonic", side_effect=lambda: self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.recorder = MeetingAudioRecorder(output_dir=Path("."))
+        self.recorder._started_at = self.clock
+
+    def advance(self, seconds: float) -> None:
+        self.clock += seconds
+
+    def speak(self) -> None:
+        samples = np.arange(960) / 48_000
+        tone = (0.3 * np.sin(2 * np.pi * 500 * samples)).astype(np.float32)
+        self.recorder.record_level("microphone", tone[:, None], sample_rate=48_000)
+
+    def noise(self) -> None:
+        samples = np.arange(960) / 48_000
+        tone = (0.3 * np.sin(2 * np.pi * 9_000 * samples)).astype(np.float32)
+        self.recorder.record_level("microphone", tone[:, None], sample_rate=48_000)
+
+    def test_speech_band_audio_marks_voice_activity(self):
+        self.speak()
+
+        self.assertTrue(self.recorder.has_voice_activity())
+        self.assertAlmostEqual(self.recorder.voice_silence_seconds(), 0.0)
+
+    def test_out_of_band_audio_keeps_voice_silence_running(self):
+        self.noise()
+        self.advance(200)
+
+        self.assertFalse(self.recorder.has_voice_activity())
+        self.assertAlmostEqual(self.recorder.voice_silence_seconds(), 200.0)
+
+    def test_voice_resets_the_prompt_clock(self):
+        self.speak()
+        self.advance(100)
+        self.speak()
+        self.advance(50)
+
+        self.assertAlmostEqual(self.recorder.voice_silence_seconds(), 50.0)
+
+    def test_system_stall_is_measured_from_the_last_delivered_block(self):
+        self.recorder.record_level("system", np.zeros((480, 1), dtype=np.float32), sample_rate=48_000)
+        self.advance(45)
+
+        self.assertAlmostEqual(self.recorder.system_stalled_seconds(), 45.0)
+
+    def test_system_stall_counts_from_the_recording_start_before_any_block(self):
+        self.advance(20)
+
+        self.assertAlmostEqual(self.recorder.system_stalled_seconds(), 20.0)
+
+    def test_the_stall_of_the_finished_session_survives_the_stop(self):
+        self.recorder.record_level("system", np.zeros((480, 1), dtype=np.float32), sample_rate=48_000)
+        self.advance(120)
+        with (
+            mock.patch.object(self.recorder, "_stop_capture"),
+            mock.patch.object(self.recorder, "mix_to_target_wav"),
+        ):
+            self.recorder.stop()
+
+        self.assertAlmostEqual(self.recorder.system_stalled_seconds(), 120.0)
+
+
 class _StubRecorder:
     """Minimal duck type for the capture-quality reporter."""
 
-    def __init__(self, peaks: dict[str, float]) -> None:
+    def __init__(self, peaks: dict[str, float], stalled_seconds: float = 0.0) -> None:
         self._peaks = peaks
+        self._stalled_seconds = stalled_seconds
 
     def session_peaks(self) -> dict[str, float]:
         return self._peaks
 
+    def system_stalled_seconds(self) -> float:
+        return self._stalled_seconds
+
+    def elapsed_seconds(self) -> float:
+        return 3_600.0
+
 
 class CaptureQualityWarningTests(unittest.TestCase):
-    def report(self, peaks: dict[str, float], system_only: bool = False) -> str:
+    def report(self, peaks: dict[str, float], system_only: bool = False, stalled_seconds: float = 0.0) -> str:
         stream = io.StringIO()
         with mock.patch("sys.stdout", stream):
-            main.report_capture_quality(_StubRecorder(peaks), system_only)  # type: ignore[arg-type]
+            main.report_capture_quality(
+                _StubRecorder(peaks, stalled_seconds),  # type: ignore[arg-type]
+                system_only,
+                3_600.0,
+            )
         return stream.getvalue()
 
     def test_warns_when_both_channels_are_silent(self):
@@ -361,6 +604,17 @@ class CaptureQualityWarningTests(unittest.TestCase):
         text = self.report({"system": 0.2, "microphone": 0.0}, system_only=True)
         self.assertNotIn("AVISO", text)
         self.assertNotIn("MICROFONO", text)
+
+    def test_reports_a_stalled_system_channel_with_its_minute(self):
+        text = self.report({"system": 0.2, "microphone": 0.1}, stalled_seconds=1_800.0)
+
+        self.assertIn("AVISO", text)
+        self.assertIn("dejo de recibir audio en el minuto 30", text)
+
+    def test_no_stall_warning_for_a_healthy_system_channel(self):
+        text = self.report({"system": 0.2, "microphone": 0.1}, stalled_seconds=1.0)
+
+        self.assertNotIn("dejo de recibir", text)
 
 
 if __name__ == "__main__":

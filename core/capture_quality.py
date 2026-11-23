@@ -133,6 +133,17 @@ def audio_drop_warning(dropped_blocks: int, block_seconds: float = 0.0) -> str |
     )
 
 
+def input_overflow_warning(overflows: int) -> str | None:
+    """Describe capture buffers the audio driver reported as overrun."""
+
+    if overflows <= 0:
+        return None
+    return (
+        f"El controlador de audio reporto {overflows} desbordamientos de buffer: puede faltar "
+        "audio en la grabacion. Cierra otras aplicaciones que usen el audio o reduce la carga."
+    )
+
+
 def capture_warnings(peaks: dict[str, float], system_only: bool = False) -> list[str]:
     """Describe channels whose recorded signal may be missing or too quiet."""
 

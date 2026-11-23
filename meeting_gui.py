@@ -9,6 +9,7 @@ import os
 import queue
 import re
 import threading
+import time
 import tkinter as tk
 from dataclasses import dataclass
 from datetime import datetime
@@ -26,9 +27,16 @@ from core.audio_optimizer import (
     read_mp3_duration,
 )
 from core.audio_recorder import AudioDeviceSelection, AudioRecorderError, MeetingAudioRecorder
-from core.capture_quality import SILENCE_PEAK, VERY_LOW_PEAK, capture_warnings
-from core.config import AppConfig
+from core.capture_quality import (
+    SILENCE_PEAK,
+    VERY_LOW_PEAK,
+    capture_warnings,
+    loopback_stall_warning,
+)
+from core.capture_watch import CaptureDecision, CaptureSnapshot, CaptureWatch
+from core.config import AppConfig, capture_watch_config
 from core.summarizer import MeetingSummarizer, SummaryConfig
+from core.storage import free_disk_gb
 from core.transcriber import FasterWhisperTranscriber, TranscriptionConfig
 
 logger = logging.getLogger(__name__)
@@ -277,8 +285,18 @@ class MeetingControlApp:
         self._selected_system_label = ""
         self._session_summary_enabled = True
         self._summary_enabled = tk.BooleanVar(value=True)
+        self._silence_stop_enabled = tk.BooleanVar(value=True)
+        self._voice_prompt_enabled = tk.BooleanVar(value=True)
+        self._watch = CaptureWatch(capture_watch_config(config))
+        self._recording_notice: str | None = None
+        self._popup_notice: str | None = None
+        self._auto_stop_notice: str | None = None
+        self._voice_prompt: tk.Toplevel | None = None
+        self._free_disk_gb: float | None = None
+        self._free_disk_checked_at: float | None = None
         self._recording_popup: tk.Toplevel | None = None
         self._popup_timer_label: tk.Label | None = None
+        self._popup_status_label: tk.Label | None = None
         self._progress_determinate = False
 
         self.root.title("Meik Labs | Asistente de reuniones")
@@ -431,7 +449,24 @@ class MeetingControlApp:
             text=f"Generar resumen y analisis al terminar ({self.config.summary_provider})",
             variable=self._summary_enabled,
         )
-        self.summary_check.pack(anchor="w", padx=18, pady=(0, 13))
+        self.summary_check.pack(anchor="w", padx=18, pady=(0, 6 if self.config.silence_autostop_seconds > 0 else 13))
+        if self.config.silence_autostop_seconds > 0:
+            minutes = self.config.silence_autostop_seconds / 60.0
+            self.silence_check = ttk.Checkbutton(
+                status_card,
+                text=f"Detener la grabacion tras {minutes:g} min sin audio",
+                variable=self._silence_stop_enabled,
+            )
+            self.silence_check.pack(anchor="w", padx=18, pady=(0, 6))
+        self.voice_check = ttk.Checkbutton(
+            status_card,
+            text=(
+                "Preguntar si la reunion continua tras "
+                f"{self.config.voice_prompt_seconds / 60:g} min sin voz"
+            ),
+            variable=self._voice_prompt_enabled,
+        )
+        self.voice_check.pack(anchor="w", padx=18, pady=(0, 13))
 
         controls = ttk.Frame(container, style="App.TFrame")
         controls.pack(fill="x", pady=(0, 12))
@@ -1096,13 +1131,14 @@ class MeetingControlApp:
             pady=12,
         )
         card.pack(fill="both", expand=True)
-        tk.Label(
+        self._popup_status_label = tk.Label(
             card,
             text="●  GRABACIÓN ACTIVA",
             background="#ffffff",
             foreground="#b42318",
             font=("Segoe UI", 10, "bold"),
-        ).pack(anchor="w")
+        )
+        self._popup_status_label.pack(anchor="w")
         self._popup_timer_label = tk.Label(
             card,
             text=self.timer_label.cget("text"),
@@ -1122,6 +1158,7 @@ class MeetingControlApp:
         popup = self._recording_popup
         self._recording_popup = None
         self._popup_timer_label = None
+        self._popup_status_label = None
         if popup is not None and popup.winfo_exists():
             popup.destroy()
 
@@ -1160,6 +1197,10 @@ class MeetingControlApp:
             loopback_device_name=self._loopback_device_names[self.system_combo.get()],
         )
         self.message_label.configure(text="")
+        self._recording_notice = None
+        self._auto_stop_notice = None
+        self._popup_notice = None
+        self._free_disk_checked_at = None
         self.timer_label.configure(text="00:00:00")
         self._reset_meters()
         self._set_status("INICIANDO CAPTURA", "Abriendo las fuentes de audio seleccionadas...", "starting")
@@ -1180,6 +1221,7 @@ class MeetingControlApp:
     def _stop(self) -> None:
         if self._recorder is None or self._state != "recording":
             return
+        self._close_voice_prompt()
         self._session_summary_enabled = self._summary_enabled.get()
         self._set_status("GUARDANDO AUDIO", "Cerrando la captura y preparando el archivo de audio...", "stopping")
         self.stop_button.configure(state="disabled")
@@ -1196,6 +1238,11 @@ class MeetingControlApp:
         try:
             recording = recorder.stop()
             warnings = capture_warnings(recorder.session_peaks())
+            stall_warning = loopback_stall_warning(
+                recorder.system_stalled_seconds(), recording.duration_seconds
+            )
+            if stall_warning:
+                warnings.append(stall_warning)
             self._messages.put(CaptureSaved(recording.mixed_wav, warnings))
             transcriber = self._create_transcriber(diarize=self.config.enable_diarization)
             self._messages.put(
@@ -1295,9 +1342,13 @@ class MeetingControlApp:
                 self._set_status("GRABANDO", f"Capturando audio del sistema: {message.system_name}", "recording")
                 self.stop_button.configure(state="normal")
             elif isinstance(message, CaptureSaved):
-                warning_text = "\n".join(message.warnings)
+                auto_stop_notice = self._take_auto_stop_notice()
+                lines = [auto_stop_notice] if auto_stop_notice else []
+                lines.extend(message.warnings)
+                warning_text = "\n".join(lines)
                 detail = f"Audio guardado: {message.audio_path}"
                 self.message_label.configure(text=warning_text)
+                self._recording_notice = warning_text or None
                 self.open_folder_button.configure(state="normal")
                 self._set_status("AUDIO GUARDADO", detail, "transcribing")
             elif isinstance(message, ProcessingPhase):
@@ -1411,7 +1462,140 @@ class MeetingControlApp:
                 levels.get("microphone", 0.0),
                 peaks.get("microphone", 0.0),
             )
+            if self._state == "recording":
+                self._update_recording_notices(recorder)
         self.root.after(250, self._update_live_status)
+
+    def _update_recording_notices(self, recorder: MeetingAudioRecorder) -> None:
+        """Apply the watch decision for the current state of the capture."""
+
+        decision = self._watch.evaluate(
+            self._capture_snapshot(recorder),
+            silence_autostop_enabled=self._silence_stop_enabled.get(),
+            voice_prompt_enabled=self._voice_prompt_enabled.get(),
+        )
+        self._apply_capture_decision(recorder, decision)
+
+    def _capture_snapshot(self, recorder: MeetingAudioRecorder) -> CaptureSnapshot:
+        return CaptureSnapshot(
+            elapsed_seconds=recorder.elapsed_seconds(),
+            silence_seconds=recorder.silence_seconds(),
+            voice_silence_seconds=recorder.voice_silence_seconds(),
+            has_audio_activity=recorder.has_audio_activity(),
+            has_voice_activity=recorder.has_voice_activity(),
+            system_stalled_seconds=recorder.system_stalled_seconds(),
+            free_disk_gb=self._current_free_disk_gb(),
+        )
+
+    def _current_free_disk_gb(self) -> float | None:
+        """Re-read free space at most every 10 s; it changes slowly."""
+
+        now = time.monotonic()
+        if self._free_disk_checked_at is None or now - self._free_disk_checked_at >= 10.0:
+            self._free_disk_checked_at = now
+            self._free_disk_gb = free_disk_gb(self._output_dir or self.config.output_root)
+        return self._free_disk_gb
+
+    def _apply_capture_decision(
+        self, recorder: MeetingAudioRecorder, decision: CaptureDecision
+    ) -> None:
+        if decision.notice != self._recording_notice:
+            self._recording_notice = decision.notice
+            self.message_label.configure(text=decision.notice or "")
+        if decision.popup != self._popup_notice:
+            self._update_popup_notice(decision.popup)
+        if decision.stops_recording:
+            logger.warning("Stopping the meeting recording: %s", decision.stop_reason)
+            self._auto_stop_notice = decision.stop_reason
+            self._close_voice_prompt()
+            self._stop()
+            return
+        if decision.prompt_voice:
+            if self._voice_prompt is None:
+                self._show_voice_prompt(recorder.voice_silence_seconds())
+        elif decision.dismiss_voice_prompt:
+            self._close_voice_prompt()
+
+    def _show_voice_prompt(self, silence: float) -> None:
+        """Ask whether the meeting continues, without blocking the capture."""
+
+        try:
+            window = tk.Toplevel(self.root)
+        except tk.TclError:
+            logger.exception("Could not display the meeting-continuation prompt")
+            return
+        self._voice_prompt = window
+        window.title("?Contin?a la reuni?n?")
+        window.attributes("-topmost", True)
+        window.resizable(False, False)
+        window.configure(background="#ffffff")
+        card = tk.Frame(window, background="#ffffff", padx=18, pady=14)
+        card.pack(fill="both", expand=True)
+        tk.Label(
+            card,
+            text="?  NO SE DETECTA VOZ",
+            background="#ffffff",
+            foreground="#b54708",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            card,
+            text=(
+                f"No hay voz humana desde hace {format_elapsed(silence)}.\n"
+                "La grabacion sigue en curso."
+            ),
+            background="#ffffff",
+            foreground="#344054",
+            justify="left",
+            font=("Segoe UI", 10),
+        ).pack(anchor="w", pady=(6, 12))
+        buttons = tk.Frame(card, background="#ffffff")
+        buttons.pack(fill="x")
+        tk.Button(
+            buttons, text="Si, continua la reunion", command=self._continue_after_voice_prompt
+        ).pack(side="left")
+        tk.Button(buttons, text="Detener y procesar", command=self._stop_after_voice_prompt).pack(
+            side="right"
+        )
+        window.protocol("WM_DELETE_WINDOW", self._continue_after_voice_prompt)
+        window.update_idletasks()
+        x_position = max(0, window.winfo_screenwidth() - 420)
+        y_position = max(0, window.winfo_screenheight() - 300)
+        window.geometry(f"+{x_position}+{y_position}")
+
+    def _continue_after_voice_prompt(self) -> None:
+        recorder = self._recorder
+        silence = recorder.voice_silence_seconds() if recorder is not None else 0.0
+        self._watch.snooze_voice_prompt(silence)
+        self._close_voice_prompt()
+
+    def _stop_after_voice_prompt(self) -> None:
+        self._close_voice_prompt()
+        self._stop()
+
+    def _close_voice_prompt(self) -> None:
+        window = self._voice_prompt
+        self._voice_prompt = None
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def _take_auto_stop_notice(self) -> str | None:
+        notice = self._auto_stop_notice
+        self._auto_stop_notice = None
+        return notice
+
+    def _update_popup_notice(self, text: str | None) -> None:
+        self._popup_notice = text
+        label = self._popup_status_label
+        if label is None:
+            return
+        try:
+            label.configure(text=text or "?  GRABACI?N ACTIVA")
+        except tk.TclError:  # the popup was destroyed between the check and the update
+            self._popup_status_label = None
 
     @staticmethod
     def _update_meter(

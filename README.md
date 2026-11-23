@@ -19,6 +19,34 @@ python main.py --gui
 
 The window lets you choose the WASAPI output and microphone, start and stop recording, and monitor each source's live audio level and meeting duration. It reports when a source is silent or unusually quiet. The interface uses a light palette and Segoe UI. When minimized during a recording, a small status window shows the elapsed time and can restore the main window. Transcription and the optional summary/analysis start after recording stops; transcription is not live. The summary checkbox is enabled by default and uses the provider configured in `.env`.
 
+A capture left running after the meeting ends keeps writing digital silence, so
+the window also watches for it: once no source has carried audio for the
+configured limit, it shows a countdown in the window and in the minimized status
+window, then stops the recording and processes it like a manual stop. The
+**Detener la grabacion tras 10 min sin audio** checkbox turns the automatic stop
+off while recording, and `MEIK_SILENCE_AUTOSTOP_MINUTES` (`0` disables it) sets
+the limit. A recording that never captured audio is never stopped automatically,
+so starting early and waiting for the meeting is safe; audio counts only when a
+block is louder than the room-tone floor used for the silent-channel warning.
+
+Because the auto-stop is meant for a meeting that ended, and not for a long
+pause, the window also asks **¿Continúa la reunión?** once it has gone two
+minutes without human voice: answering **Sí** keeps recording and asks again only
+after another two minutes of voice silence, while **Detener y procesar** closes
+the recording. Voice means energy inside the 200-3400 Hz speech band, so room
+tone, fan noise, and keyboard clicks do not count. The prompt repeats only while
+the voice silence lasts, and the checkbox **Preguntar si la reunion continua tras 2
+min sin voz** turns it off.
+
+WASAPI loopback only delivers audio while the captured output is rendering it. If
+the meeting moves to another output device, or the app stops playing it, the
+capture thread parks in its read call and the system track silently freezes while
+the microphone keeps recording. Recorded sessions on this machine lost their
+system track after 24 and 78 minutes and one never received a single packet, so
+the window reports it live once the system channel has gone 15 seconds without
+delivering data, with a hint to check the output device, and the final capture
+report names the minute where the audio stopped.
+
 WASAPI device indexes can change when audio devices connect or disconnect. At
 recording start, the app resolves the selected output again by its full name
 using the same audio engine that opens the stream. If that output has disappeared
@@ -137,6 +165,7 @@ WHISPER_COMPUTE_TYPE=float16
 WHISPER_ALLOW_CPU_FALLBACK=true
 WHISPER_ENABLE_DIARIZATION=true
 MEIK_LANGUAGE=es
+MEIK_SILENCE_AUTOSTOP_MINUTES=10
 HF_HUB_DISABLE_SYMLINKS_WARNING=1
 # Required for diarization: accept the pyannote/speaker-diarization-3.1,
 # pyannote/segmentation-3.0, and pyannote/speaker-diarization-community-1
@@ -207,6 +236,13 @@ Choose devices explicitly:
 
 ```bash
 python main.py --system-device 12 --mic-device 3 --no-summary
+```
+
+Change the silence auto-stop limit (minutes, `0` disables it; defaults to
+`MEIK_SILENCE_AUTOSTOP_MINUTES` or 10):
+
+```bash
+python main.py --silence-stop-minutes 15
 ```
 
 Validate selected devices without starting a recording:

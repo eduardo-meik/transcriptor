@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -15,6 +16,8 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from core.capture_quality import ACTIVITY_RMS, LOOPBACK_STALL_SECONDS, VoiceBandDetector
+
+logger = logging.getLogger(__name__)
 
 
 class AudioRecorderError(RuntimeError):
@@ -39,28 +42,51 @@ class RecordingResult:
     duration_seconds: float
     system_stalled_seconds: float = 0.0
     system_reconnects: int = 0
+    dropped_blocks: int = 0
 
 
 class AudioChunkWriter:
-    """Write audio chunks from a callback thread into a WAV file."""
+    """Write audio chunks from a callback thread into a WAV file.
 
-    def __init__(self, output_path: Path, sample_rate: int, channels: int) -> None:
+    The queue is bounded: a stalled disk must not turn an hours-long meeting into
+    unbounded memory growth, so blocks are dropped (and counted) instead.
+    """
+
+    def __init__(
+        self, output_path: Path, sample_rate: int, channels: int, max_blocks: int = 256
+    ) -> None:
         self.output_path = output_path
         self.sample_rate = sample_rate
         self.channels = channels
-        self._queue: queue.Queue[np.ndarray | None] = queue.Queue()
+        self._queue: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=max_blocks)
         self._error: BaseException | None = None
+        self._dropped_blocks = 0
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> None:
         self._thread.start()
 
     def write(self, data: np.ndarray) -> None:
-        self._queue.put(data.copy())
+        try:
+            self._queue.put_nowait(data.copy())
+        except queue.Full:
+            self._dropped_blocks += 1
+
+    @property
+    def dropped_blocks(self) -> int:
+        """Return how many blocks were discarded because the writer fell behind."""
+
+        return self._dropped_blocks
 
     def stop(self) -> None:
         self._queue.put(None)
         self._thread.join()
+        if self._dropped_blocks:
+            logger.warning(
+                "Dropped %d audio blocks while writing %s; the disk could not keep up",
+                self._dropped_blocks,
+                self.output_path,
+            )
         if self._error is not None:
             raise AudioRecorderError(f"Could not write audio file {self.output_path}: {self._error}")
 
@@ -131,6 +157,7 @@ class MeetingAudioRecorder:
         self._last_block_at: dict[str, float] = {}
         self._last_system_stall_seconds = 0.0
         self._last_system_reconnects = 0
+        self._dropped_blocks = 0
         self._voice_detectors: dict[str, VoiceBandDetector] = {}
 
     def levels(self) -> dict[str, float]:
@@ -421,6 +448,7 @@ class MeetingAudioRecorder:
             self._last_block_at.clear()
         self._last_system_stall_seconds = 0.0
         self._last_system_reconnects = 0
+        self._dropped_blocks = 0
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._system_raw_path = self.output_dir / "system_raw.wav"
         self._microphone_raw_path = self.output_dir / "microphone_raw.wav"
@@ -487,6 +515,7 @@ class MeetingAudioRecorder:
             duration_seconds=duration,
             system_stalled_seconds=self._last_system_stall_seconds,
             system_reconnects=self._last_system_reconnects,
+            dropped_blocks=self._dropped_blocks,
         )
 
     def _stop_capture(self) -> None:
@@ -691,6 +720,7 @@ class MeetingAudioRecorder:
         errors: list[str] = []
         while self._writers:
             writer = self._writers.pop()
+            self._dropped_blocks += writer.dropped_blocks
             try:
                 writer.stop()
             except (AudioRecorderError, OSError, RuntimeError, ValueError) as exc:

@@ -121,6 +121,18 @@ def loopback_reconnect_warning(reconnects: int) -> str | None:
     )
 
 
+def audio_drop_warning(dropped_blocks: int, block_seconds: float = 0.0) -> str | None:
+    """Describe audio that had to be discarded because the disk fell behind."""
+
+    if dropped_blocks <= 0:
+        return None
+    detail = f" (~{dropped_blocks * block_seconds:.0f} s)" if block_seconds > 0 else ""
+    return (
+        f"Se descartaron {dropped_blocks} bloques de audio{detail} porque el disco no seguia "
+        "el ritmo de la captura. Revisa el espacio libre y la carga del equipo."
+    )
+
+
 def capture_warnings(peaks: dict[str, float], system_only: bool = False) -> list[str]:
     """Describe channels whose recorded signal may be missing or too quiet."""
 

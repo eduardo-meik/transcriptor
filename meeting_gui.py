@@ -30,6 +30,7 @@ from core.audio_recorder import AudioDeviceSelection, AudioRecorderError, Meetin
 from core.capture_quality import (
     SILENCE_PEAK,
     VERY_LOW_PEAK,
+    audio_drop_warning,
     capture_warnings,
     loopback_reconnect_warning,
     loopback_stall_warning,
@@ -1251,6 +1252,9 @@ class MeetingControlApp:
             reconnect_warning = loopback_reconnect_warning(recording.system_reconnects)
             if reconnect_warning:
                 warnings.append(reconnect_warning)
+            drop_warning = audio_drop_warning(recording.dropped_blocks)
+            if drop_warning:
+                warnings.append(drop_warning)
             self._messages.put(CaptureSaved(recording.mixed_wav, warnings))
             transcriber = self._create_transcriber(diarize=self.config.enable_diarization)
             self._messages.put(
@@ -1678,6 +1682,15 @@ class MeetingControlApp:
                 os._exit(0)
             return
         self.root.destroy()
+
+
+def show_startup_error(message: str) -> None:
+    """Show a startup problem without leaving a window behind to close."""
+
+    root = tk.Tk()
+    root.withdraw()
+    messagebox.showerror("Asistente de reuniones", message, parent=root)
+    root.destroy()
 
 
 def run_gui(config: AppConfig) -> int:

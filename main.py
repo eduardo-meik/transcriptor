@@ -13,12 +13,14 @@ from datetime import datetime
 from core.audio_recorder import AudioDeviceSelection, AudioRecorderError, MeetingAudioRecorder
 from core.capture_quality import (
     LOOPBACK_STALL_SECONDS,
+    audio_drop_warning,
     capture_warnings,
     loopback_reconnect_warning,
     loopback_stall_warning,
 )
 from core.config import load_config
 from core.logging_setup import configure_logging
+from core.single_instance import acquire_single_instance
 from core.summarizer import MeetingSummarizer, SummaryConfig, SummaryError
 from core.transcriber import FasterWhisperTranscriber, TranscriptionConfig, TranscriptionError
 
@@ -103,6 +105,7 @@ def report_capture_quality(
     duration_seconds: float = 0.0,
     stall_seconds: float = LOOPBACK_STALL_SECONDS,
     reconnects: int = 0,
+    dropped_blocks: int = 0,
 ) -> None:
     """Report the recorded signal level and warn when a channel captured nothing.
 
@@ -126,6 +129,9 @@ def report_capture_quality(
     reconnect_warning = loopback_reconnect_warning(reconnects or recorder.system_reconnects())
     if reconnect_warning:
         warnings.append(reconnect_warning)
+    drop_warning = audio_drop_warning(dropped_blocks)
+    if drop_warning:
+        warnings.append(drop_warning)
 
     print(f"Niveles grabados: sistema {_db_label(system_peak)} | microfono {_db_label(microphone_peak)}")
     if not warnings:
@@ -227,7 +233,6 @@ def main() -> int:
 
     if args.list_devices:
         from core.wasapi_loopback import format_loopback_devices, list_loopback_devices, pyaudiowpatch_available
-
         print("WASAPI loopback devices (recommended for Bluetooth/AirPods):")
         if pyaudiowpatch_available():
             print(format_loopback_devices(list_loopback_devices()))
@@ -240,6 +245,19 @@ def main() -> int:
     output_dir = config.output_root / datetime.now().strftime("%Y%m%d_%H%M%S")
     if log_path is not None:
         print(f"Log: {log_path}")
+
+    if not acquire_single_instance():
+        message = (
+            "Ya hay otra instancia del asistente abierta. Cierra esa ventana antes de "
+            "grabar: dos instancias se pelean por el mismo dispositivo de audio."
+        )
+        if args.gui:
+            from meeting_gui import show_startup_error
+
+            show_startup_error(message)
+        else:
+            print(f"Error: {message}")
+        return 1
 
     # The microphone defaults to the system input device rather than being paired
     # with the captured headset: on Bluetooth headsets the microphone (HFP) and
@@ -326,6 +344,7 @@ def main() -> int:
             recording.duration_seconds,
             config.loopback_stall_seconds,
             recording.system_reconnects,
+            recording.dropped_blocks,
         )
 
         transcriber = FasterWhisperTranscriber(transcriber_config)

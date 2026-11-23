@@ -21,6 +21,7 @@ import soundfile as sf
 
 import main
 from core.audio_recorder import (
+    AudioChunkWriter,
     AudioDeviceSelection,
     MeetingAudioRecorder,
     endpoint_match_key,
@@ -236,6 +237,21 @@ class DeviceListingTests(unittest.TestCase):
 
         candidates = [line for line in listing.splitlines() if "system-capture-candidate" in line]
         self.assertEqual(len(candidates), 1)
+
+
+class BoundedWriterTests(unittest.TestCase):
+    """A stalled disk must not turn an hours-long meeting into unbounded memory."""
+
+    def test_drops_blocks_instead_of_growing_without_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = AudioChunkWriter(Path(directory) / "system_raw.wav", 8_000, 1, max_blocks=2)
+
+            for _ in range(5):
+                writer.write(np.zeros(80, dtype=np.float32))
+
+            self.assertEqual(writer.dropped_blocks, 3)
+            writer.start()
+            writer.stop()
 
 
 class AudioMathTests(unittest.TestCase):

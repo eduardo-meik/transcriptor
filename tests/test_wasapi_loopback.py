@@ -179,7 +179,7 @@ class CaptureShutdownTests(unittest.TestCase):
         loopback = recorder._loopback = mock.Mock()
         loopback.stop.side_effect = AudioRecorderError("Stream not open")
         loopback.session_peak.return_value = 0.1
-        writer = mock.Mock()
+        writer = mock.Mock(dropped_blocks=0)
         recorder._writers = [writer]
 
         with self.assertRaisesRegex(AudioRecorderError, "Stream not open"):
@@ -195,7 +195,7 @@ class CaptureShutdownTests(unittest.TestCase):
         stream = mock.Mock()
         stream.stop.side_effect = OSError("Stream not open")
         recorder._streams = [stream]
-        writer = mock.Mock()
+        writer = mock.Mock(dropped_blocks=0)
         recorder._writers = [writer]
 
         with self.assertRaisesRegex(AudioRecorderError, "Stream not open"):
@@ -230,7 +230,7 @@ class CaptureShutdownTests(unittest.TestCase):
         recorder._started_at = 1.0
         good_stream, bad_stream = mock.Mock(), mock.Mock()
         bad_stream.stop.side_effect = OSError("stream failed")
-        good_writer, bad_writer = mock.Mock(), mock.Mock()
+        good_writer, bad_writer = mock.Mock(dropped_blocks=0), mock.Mock(dropped_blocks=0)
         bad_writer.stop.side_effect = AudioRecorderError("writer failed")
         recorder._streams = [good_stream, bad_stream]
         recorder._writers = [good_writer, bad_writer]

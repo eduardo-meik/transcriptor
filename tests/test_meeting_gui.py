@@ -75,6 +75,7 @@ class MeetingGuiTests(unittest.TestCase):
                 app._recorder.stop.return_value.duration_seconds = 600.0
                 app._recorder.stop.return_value.system_stalled_seconds = 0.0
                 app._recorder.stop.return_value.system_reconnects = 0
+                app._recorder.stop.return_value.dropped_blocks = 0
                 transcript = mock.Mock(text="Synthetic meeting", markdown_path=output_dir / "transcript_raw.md")
                 order = []
                 transcriber = mock.Mock()

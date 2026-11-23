@@ -63,6 +63,16 @@ ten attempts, one second apart). The final capture report names the minute where
 the audio stopped and how many times the stream had to be reopened, so the gaps
 are visible in the meeting record.
 
+An endpoint can also deliver data that carries no voice at all: one recorded
+meeting captured 24 minutes of digital silence plus a handful of one-second beeps
+because the meeting was playing on a different output. The system track looked
+alive, the transcript came out with only the local microphone, and the missing
+participant went unnoticed. The window now warns **SIN VOZ DE REUNION** after
+`MEIK_SYSTEM_VOICE_NOTICE_SECONDS` (90 s) when the meeting channel delivers data
+but no speech-band voice while the microphone does carry voice. Before a meeting,
+check that both meters move: the meeting-audio meter must react when somebody
+else talks.
+
 WASAPI device indexes can change when audio devices connect or disconnect. At
 recording start, the app resolves the selected output again by its full name
 using the same audio engine that opens the stream. If that output has disappeared
@@ -188,6 +198,7 @@ MEIK_LANGUAGE=es
 MEIK_SILENCE_AUTOSTOP_MINUTES=10
 MEIK_VOICE_PROMPT_MINUTES=2
 MEIK_LOOPBACK_STALL_SECONDS=15
+MEIK_SYSTEM_VOICE_NOTICE_SECONDS=90
 MEIK_MAX_RECORDING_HOURS=8
 MEIK_MIN_FREE_DISK_GB=2
 MEIK_CRITICAL_FREE_DISK_GB=0.5

@@ -158,6 +158,10 @@ class MeetingAudioRecorder:
         self._activity_lock = threading.Lock()
         self._last_activity_at: float | None = None
         self._last_voice_at: float | None = None
+        # Voice timestamp per captured source, so the meeting channel can be
+        # checked on its own: an endpoint that only plays beeps looks healthy
+        # while the participants' voices are missing.
+        self._last_voice_at_by_label: dict[str, float] = {}
         # Last moment each source delivered any block at all, silent or not. A
         # stream that stops delivering is a broken channel, not a quiet meeting.
         self._last_block_at: dict[str, float] = {}
@@ -245,6 +249,31 @@ class MeetingAudioRecorder:
         reference = self.last_voice_at() or self._started_at
         return max(0.0, time.monotonic() - reference)
 
+    def system_voice_silence_seconds(self) -> float:
+        """Return how long the meeting-audio channel has gone without human voice.
+
+        The endpoint can deliver data that carries only beeps or noise: the
+        recording then looks healthy while the participants' voices are missing.
+        """
+
+        if self._started_at is None:
+            return 0.0
+        if self._loopback is not None:
+            last_voice = self._loopback.last_voice_at()
+        else:
+            with self._activity_lock:
+                last_voice = self._last_voice_at_by_label.get("system")
+        reference = last_voice if last_voice is not None else self._started_at
+        return max(0.0, time.monotonic() - reference)
+
+    def has_system_voice(self) -> bool:
+        """Return whether the meeting-audio channel ever carried human voice."""
+
+        if self._loopback is not None:
+            return self._loopback.last_voice_at() is not None
+        with self._activity_lock:
+            return "system" in self._last_voice_at_by_label
+
     def system_stalled_seconds(self) -> float:
         """Return how long the meeting-audio channel has gone without delivering data.
 
@@ -286,9 +315,11 @@ class MeetingAudioRecorder:
         with self._activity_lock:
             self._last_activity_at = time.monotonic()
 
-    def _mark_voice(self) -> None:
+    def _mark_voice(self, label: str) -> None:
+        now = time.monotonic()
         with self._activity_lock:
-            self._last_voice_at = time.monotonic()
+            self._last_voice_at = now
+            self._last_voice_at_by_label[label] = now
 
     def _voice_detector(self, label: str, sample_rate: int) -> VoiceBandDetector:
         with self._activity_lock:
@@ -450,6 +481,7 @@ class MeetingAudioRecorder:
         with self._activity_lock:
             self._last_activity_at = None
             self._last_voice_at = None
+            self._last_voice_at_by_label.clear()
             self._voice_detectors.clear()
         with self._level_lock:
             self._last_block_at.clear()
@@ -706,7 +738,7 @@ class MeetingAudioRecorder:
         if float(np.sqrt(np.mean(np.square(mono, dtype=np.float64)))) >= ACTIVITY_RMS:
             self._mark_activity()
         if sample_rate is not None and self._voice_detector(label, sample_rate).check(mono, now):
-            self._mark_voice()
+            self._mark_voice(label)
         with self._level_lock:
             if peak > self._levels.get(label, 0.0):
                 self._levels[label] = peak

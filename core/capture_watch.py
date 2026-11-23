@@ -34,6 +34,9 @@ class CaptureWatchConfig:
     silence_notice_seconds: float = 60.0
     voice_prompt_seconds: float = 120.0
     stall_seconds: float = LOOPBACK_STALL_SECONDS
+    # The endpoint can deliver data that carries no voice at all (beeps, noise):
+    # the track looks alive while the participants are missing.
+    system_voice_notice_seconds: float = 90.0
     max_recording_seconds: float = 8 * 3_600
     max_recording_warning_seconds: float = 3_600
     min_free_disk_gb: float = 2.0
@@ -50,6 +53,8 @@ class CaptureSnapshot:
     has_audio_activity: bool
     has_voice_activity: bool
     system_stalled_seconds: float
+    system_voice_silence_seconds: float = 0.0
+    has_system_voice: bool = True
     free_disk_gb: float | None = None
 
 
@@ -168,6 +173,20 @@ class CaptureWatch:
                     ),
                     popup=f"●  POCO ESPACIO · {snapshot.free_disk_gb:.1f} GB",
                 )
+
+        if (
+            config.system_voice_notice_seconds > 0
+            and snapshot.has_voice_activity  # someone is talking, and it is not the meeting channel
+            and snapshot.system_voice_silence_seconds >= config.system_voice_notice_seconds
+        ):
+            return decide(
+                notice=(
+                    "No se detecta voz de la reunion por la salida seleccionada desde hace "
+                    f"{_clock(snapshot.system_voice_silence_seconds)}: solo se esta grabando tu "
+                    "microfono. Revisa la salida de audio de Teams."
+                ),
+                popup=f"●  SIN VOZ DE REUNION · {_clock(snapshot.system_voice_silence_seconds)}",
+            )
 
         if config.max_recording_seconds > 0 and config.max_recording_warning_seconds > 0:
             remaining = config.max_recording_seconds - snapshot.elapsed_seconds

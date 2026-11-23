@@ -1514,6 +1514,8 @@ class MeetingControlApp:
             has_audio_activity=recorder.has_audio_activity(),
             has_voice_activity=recorder.has_voice_activity(),
             system_stalled_seconds=recorder.system_stalled_seconds(),
+            system_voice_silence_seconds=recorder.system_voice_silence_seconds(),
+            has_system_voice=recorder.has_system_voice(),
             free_disk_gb=self._current_free_disk_gb(),
         )
 

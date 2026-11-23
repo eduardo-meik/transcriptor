@@ -25,6 +25,8 @@ def snapshot(
     audio: bool = True,
     voice: bool = True,
     stalled: float = 0.0,
+    system_voice_silence: float = 0.0,
+    system_voice: bool = True,
     free_disk_gb: float | None = 100.0,
 ) -> CaptureSnapshot:
     return CaptureSnapshot(
@@ -34,6 +36,8 @@ def snapshot(
         has_audio_activity=audio,
         has_voice_activity=voice,
         system_stalled_seconds=stalled,
+        system_voice_silence_seconds=system_voice_silence,
+        has_system_voice=system_voice,
         free_disk_gb=free_disk_gb,
     )
 
@@ -49,6 +53,34 @@ class CaptureWatchTests(unittest.TestCase):
         self.assertIsNone(decision.popup)
         self.assertFalse(decision.prompt_voice)
         self.assertFalse(decision.stops_recording)
+
+    def test_a_meeting_channel_with_data_but_no_voice_is_reported(self):
+        decision = self.watch.evaluate(
+            snapshot(system_voice_silence=120.0, system_voice=False)
+        )
+
+        self.assertIn("No se detecta voz de la reunion", decision.notice or "")
+        self.assertIn("SIN VOZ DE REUNION", decision.popup or "")
+        self.assertFalse(decision.stops_recording)
+
+    def test_the_missing_meeting_voice_notice_waits_while_the_channel_has_voice(self):
+        decision = self.watch.evaluate(snapshot(system_voice_silence=10.0))
+
+        self.assertIsNone(decision.notice)
+
+    def test_the_missing_meeting_voice_notice_needs_someone_talking(self):
+        decision = self.watch.evaluate(
+            snapshot(system_voice_silence=600.0, system_voice=False, voice=False)
+        )
+
+        self.assertIsNone(decision.notice)
+
+    def test_a_stalled_channel_wins_over_the_missing_voice_notice(self):
+        decision = self.watch.evaluate(
+            snapshot(stalled=600.0, system_voice_silence=600.0, system_voice=False)
+        )
+
+        self.assertIn("dejo de llegar", decision.notice or "")
 
     def test_stalled_meeting_audio_is_reported_with_its_minute(self):
         decision = self.watch.evaluate(snapshot(elapsed=1_800.0, stalled=600.0))

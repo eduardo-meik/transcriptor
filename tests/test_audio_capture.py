@@ -446,6 +446,12 @@ class _SilenceStubRecorder:
     def system_stalled_seconds(self) -> float:
         return 0.0
 
+    def system_voice_silence_seconds(self) -> float:
+        return 0.0
+
+    def has_voice_activity(self) -> bool:
+        return True
+
     def record_level(self, *_args) -> None:
         pass
 
@@ -540,6 +546,11 @@ class RecorderVoiceTrackingTests(unittest.TestCase):
         tone = (0.3 * np.sin(2 * np.pi * 500 * samples)).astype(np.float32)
         self.recorder.record_level("microphone", tone[:, None], sample_rate=48_000)
 
+    def record_system_voice(self) -> None:
+        samples = np.arange(960) / 48_000
+        tone = (0.3 * np.sin(2 * np.pi * 500 * samples)).astype(np.float32)
+        self.recorder.record_level("system", tone[:, None], sample_rate=48_000)
+
     def noise(self) -> None:
         samples = np.arange(960) / 48_000
         tone = (0.3 * np.sin(2 * np.pi * 9_000 * samples)).astype(np.float32)
@@ -576,6 +587,22 @@ class RecorderVoiceTrackingTests(unittest.TestCase):
         self.advance(20)
 
         self.assertAlmostEqual(self.recorder.system_stalled_seconds(), 20.0)
+
+    def test_system_voice_silence_tracks_the_meeting_channel_only(self):
+        self.speak()  # only the microphone has voice
+        self.advance(120)
+
+        self.assertAlmostEqual(self.recorder.system_voice_silence_seconds(), 120.0)
+        self.assertFalse(self.recorder.has_system_voice())
+
+    def test_meeting_voice_resets_the_system_voice_clock(self):
+        self.speak()
+        self.advance(120)
+        self.record_system_voice()
+        self.advance(30)
+
+        self.assertTrue(self.recorder.has_system_voice())
+        self.assertAlmostEqual(self.recorder.system_voice_silence_seconds(), 30.0)
 
     def test_the_stall_of_the_finished_session_survives_the_stop(self):
         self.recorder.record_level("system", np.zeros((480, 1), dtype=np.float32), sample_rate=48_000)

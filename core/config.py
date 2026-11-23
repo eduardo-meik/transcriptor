@@ -91,6 +91,7 @@ class AppConfig:
     silence_autostop_seconds: float = 600.0
     voice_prompt_seconds: float = 120.0
     loopback_stall_seconds: float = 15.0
+    system_voice_notice_seconds: float = 90.0
     max_recording_seconds: float = 8 * 3_600
     min_free_disk_gb: float = 2.0
     critical_free_disk_gb: float = 0.5
@@ -129,6 +130,9 @@ def load_config() -> AppConfig:
         silence_autostop_seconds=max(0.0, silence_autostop_minutes * 60.0),
         voice_prompt_seconds=max(0.0, voice_prompt_minutes * 60.0),
         loopback_stall_seconds=max(1.0, float(os.getenv("MEIK_LOOPBACK_STALL_SECONDS", "15") or "15")),
+        system_voice_notice_seconds=max(
+            0.0, float(os.getenv("MEIK_SYSTEM_VOICE_NOTICE_SECONDS", "90") or "90")
+        ),
         max_recording_seconds=max(0.0, max_recording_hours * 3_600.0),
         min_free_disk_gb=max(0.0, float(os.getenv("MEIK_MIN_FREE_DISK_GB", "2") or "2")),
         critical_free_disk_gb=max(
@@ -148,6 +152,7 @@ def capture_watch_config(config: AppConfig) -> CaptureWatchConfig:
         silence_autostop_seconds=config.silence_autostop_seconds,
         voice_prompt_seconds=config.voice_prompt_seconds,
         stall_seconds=config.loopback_stall_seconds,
+        system_voice_notice_seconds=config.system_voice_notice_seconds,
         max_recording_seconds=config.max_recording_seconds,
         min_free_disk_gb=config.min_free_disk_gb,
         critical_free_disk_gb=config.critical_free_disk_gb,

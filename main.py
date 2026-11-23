@@ -49,6 +49,7 @@ def _run_recording_status(
     max_seconds: float = 0.0,
     silence_stop_seconds: float = 0.0,
     stall_seconds: float = LOOPBACK_STALL_SECONDS,
+    system_voice_notice_seconds: float = 90.0,
 ) -> None:
     """Show a live recording indicator until the user stops the capture.
 
@@ -76,11 +77,20 @@ def _run_recording_status(
                 if stalled >= stall_seconds
                 else ""
             )
+            system_voice = recorder.system_voice_silence_seconds()
+            voice_note = (
+                f"SIN VOZ DE REUNION hace {int(system_voice) // 60:02d}:{int(system_voice) % 60:02d}  "
+                if system_voice_notice_seconds > 0
+                and system_voice >= system_voice_notice_seconds
+                and recorder.has_voice_activity()
+                and stalled < stall_seconds
+                else ""
+            )
             sys.stdout.write(
                 f"\r REC {SPINNER[frame % 4]} {stamp}{remaining}  "
                 f"sistema {_db(levels.get('system', 0.0))} dBFS  "
                 f"microfono {_db(levels.get('microphone', 0.0))} dBFS  "
-                f"{stall_note}{silence_note}[Enter para detener]   "
+                f"{stall_note}{voice_note}{silence_note}[Enter para detener]   "
             )
             sys.stdout.flush()
             frame += 1
@@ -339,6 +349,7 @@ def main() -> int:
             args.duration,
             silence_stop_seconds,
             config.loopback_stall_seconds,
+            config.system_voice_notice_seconds,
         )
 
         recording = recorder.stop()

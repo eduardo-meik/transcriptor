@@ -279,7 +279,6 @@ python main.py --provider openrouter
 ```
 
 Outputs are saved under `outputs/<timestamp>/`:
-
 - MP3 equivalents of `meeting_audio.wav`, `microphone_raw.wav`, and captured system-loopback WAVs after successful optimization
 - `transcript_raw.txt`
 - `transcript_raw.md`
@@ -287,6 +286,28 @@ Outputs are saved under `outputs/<timestamp>/`:
 - `meeting_report.md` when summarization is enabled
 
 The app needs the FFmpeg command-line tool with `libmp3lame` available on `PATH` for WAV-to-MP3 storage optimization. If it is unavailable or conversion fails, processing results remain usable and the original WAV files are retained.
+
+### Development
+
+Install the test and lint tooling (`requirements-test.txt` is the subset needed to
+import the app and run the suite, so CI does not download torch/whisperx):
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+Run the same checks as the Windows CI workflow (`.github/workflows/ci.yml`):
+
+```bash
+python -m ruff check .
+python -m mypy
+python -m unittest discover -s tests -v
+```
+
+`core/summarizer.py` is excluded from mypy while its provider clients are typed;
+`core`, `main.py` and `meeting_gui.py` are checked. The recording policy lives in
+`core/capture_watch.py` (pure Python, no Tk), so the timing rules are covered
+without a window or an audio device.
 
 > Privacy note: transcription is local. Summarization sends transcript text to the configured external provider (OpenRouter by default); use `--no-summary` for fully local processing.
 

@@ -643,11 +643,11 @@ class MeetingAudioRecorder:
         if mono.size == 0:
             return
         peak = float(np.max(np.abs(mono)))
+        now = time.monotonic()
         if float(np.sqrt(np.mean(np.square(mono, dtype=np.float64)))) >= ACTIVITY_RMS:
             self._mark_activity()
-        if sample_rate is not None and self._voice_detector(label, sample_rate).is_voice(mono):
+        if sample_rate is not None and self._voice_detector(label, sample_rate).check(mono, now):
             self._mark_voice()
-        now = time.monotonic()
         with self._level_lock:
             if peak > self._levels.get(label, 0.0):
                 self._levels[label] = peak

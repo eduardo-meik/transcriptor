@@ -488,6 +488,22 @@ class VoiceBandDetectorTests(unittest.TestCase):
 
         self.assertFalse(detector.is_voice(np.zeros(8, dtype=np.float32)))
 
+    def test_check_analyses_at_most_once_per_interval(self):
+        detector = VoiceBandDetector(self.sample_rate)
+        voice = self.tone(500)
+
+        self.assertTrue(detector.check(voice, 10.0))
+        self.assertFalse(detector.check(voice, 10.05))
+        self.assertTrue(detector.check(voice, 10.2))
+
+    def test_the_band_mask_is_cached_per_block_size(self):
+        detector = VoiceBandDetector(self.sample_rate)
+
+        detector.is_voice(self.tone(500))
+        detector.is_voice(self.tone(500))
+
+        self.assertEqual(list(detector._band_masks), [len(self.tone(500))])
+
 
 class RecorderVoiceTrackingTests(unittest.TestCase):
     """Voice silence drives the continuity prompt; energy silence drives the auto-stop."""

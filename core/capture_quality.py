@@ -35,7 +35,9 @@ class VoiceBandDetector:
     The energy threshold that feeds the silence auto-stop already separates
     speech from room tone, but the "is the meeting still running?" prompt has to
     react to human voice specifically, so it also checks that most of the block
-    energy lives in the speech band.
+    energy lives in the speech band. The band mask is cached per block size and
+    ``check`` analyses at most once per interval, because this runs inside the
+    PortAudio callback.
     """
 
     def __init__(
@@ -45,12 +47,26 @@ class VoiceBandDetector:
         low_hz: float = VOICE_BAND_LOW_HZ,
         high_hz: float = VOICE_BAND_HIGH_HZ,
         ratio: float = VOICE_BAND_RATIO,
+        min_interval_seconds: float = 0.1,
     ) -> None:
         self.sample_rate = sample_rate
         self.min_rms = min_rms
         self.ratio = ratio
         self.low_hz = low_hz
         self.high_hz = min(high_hz, max(low_hz, sample_rate / 2 - 1))
+        self.min_interval_seconds = min_interval_seconds
+        self._last_check_at: float | None = None
+        self._band_masks: dict[int, np.ndarray] = {}
+
+    def check(self, mono: np.ndarray, now: float) -> bool:
+        """Return whether the block is voice, analysing at most every interval."""
+
+        if self._last_check_at is not None and (
+            now - self._last_check_at < self.min_interval_seconds
+        ):
+            return False
+        self._last_check_at = now
+        return self.is_voice(mono)
 
     def is_voice(self, mono: np.ndarray) -> bool:
         """Return whether a mono block carries speech-band energy."""
@@ -63,9 +79,18 @@ class VoiceBandDetector:
         total = float(spectrum.sum())
         if total <= 0.0:
             return False
-        frequencies = np.fft.rfftfreq(mono.size, 1.0 / self.sample_rate)
-        band = float(spectrum[(frequencies >= self.low_hz) & (frequencies <= self.high_hz)].sum())
+        band = float(spectrum[self._band_mask(mono.size)].sum())
         return band / total >= self.ratio
+
+    def _band_mask(self, size: int) -> np.ndarray:
+        mask = self._band_masks.get(size)
+        if mask is None:
+            frequencies = np.fft.rfftfreq(size, 1.0 / self.sample_rate)
+            mask = (frequencies >= self.low_hz) & (frequencies <= self.high_hz)
+            if len(self._band_masks) >= 8:  # unexpected block sizes would grow forever
+                self._band_masks.clear()
+            self._band_masks[size] = mask
+        return mask
 
 
 def loopback_stall_warning(

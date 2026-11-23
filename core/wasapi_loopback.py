@@ -296,8 +296,8 @@ class WasapiLoopbackRecorder:
                 peak = float(np.max(np.abs(mono)))
                 rms = float(np.sqrt(np.mean(np.square(mono, dtype=np.float64))))
                 detector = self._voice_detector
-                is_voice = detector.is_voice(mono) if detector is not None else False
                 now = time.monotonic()
+                is_voice = detector.check(mono, now) if detector is not None else False
                 with self._level_lock:
                     if peak > self._level:
                         self._level = peak

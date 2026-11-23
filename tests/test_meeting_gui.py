@@ -561,6 +561,32 @@ class MeetingGuiTests(unittest.TestCase):
             audio_file.writeframes(b"\x00\x00" * seconds * 16_000)
 
 
+class GuiLoopResilienceTests(unittest.TestCase):
+    """A transient UI error must not silently stop the recording watch."""
+
+    def test_live_status_reschedules_after_an_error(self):
+        app = MeetingControlApp.__new__(MeetingControlApp)
+        app.root = mock.Mock()
+        app._refresh_live_status = mock.Mock(side_effect=RuntimeError("boom"))
+
+        with mock.patch("meeting_gui.logger.exception") as log:
+            app._update_live_status()
+
+        log.assert_called_once()
+        app.root.after.assert_called_once_with(250, app._update_live_status)
+
+    def test_message_pump_reschedules_after_an_error(self):
+        app = MeetingControlApp.__new__(MeetingControlApp)
+        app.root = mock.Mock()
+        app._drain_messages = mock.Mock(side_effect=RuntimeError("boom"))
+
+        with mock.patch("meeting_gui.logger.exception") as log:
+            app._poll_messages()
+
+        log.assert_called_once()
+        app.root.after.assert_called_once_with(120, app._poll_messages)
+
+
 class CaptureWarningTests(unittest.TestCase):
     def test_warns_when_both_channels_are_silent(self):
         warnings = capture_warnings({"system": 0.0, "microphone": 0.0})

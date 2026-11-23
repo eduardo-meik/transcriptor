@@ -1341,6 +1341,14 @@ class MeetingControlApp:
         return optimize_wav_files(output_dir)
 
     def _poll_messages(self) -> None:
+        try:
+            self._drain_messages()
+        except Exception:  # a UI failure must not stop the message pump
+            logger.exception("Could not process a meeting-control message")
+        finally:
+            self.root.after(120, self._poll_messages)
+
+    def _drain_messages(self) -> None:
         while True:
             try:
                 message = self._messages.get_nowait()
@@ -1444,9 +1452,16 @@ class MeetingControlApp:
                 self._refresh_meetings()
                 self.optimization_label.configure(text=error_details)
                 messagebox.showerror("Error de procesamiento", error_details, parent=self.root)
-        self.root.after(120, self._poll_messages)
 
     def _update_live_status(self) -> None:
+        try:
+            self._refresh_live_status()
+        except Exception:  # the recording watch must survive a transient UI error
+            logger.exception("Could not update the live recording status")
+        finally:
+            self.root.after(250, self._update_live_status)
+
+    def _refresh_live_status(self) -> None:
         recorder = self._recorder
         if recorder is not None and self._state in {"recording", "stopping"}:
             elapsed = recorder.elapsed_seconds()
@@ -1472,7 +1487,6 @@ class MeetingControlApp:
             )
             if self._state == "recording":
                 self._update_recording_notices(recorder)
-        self.root.after(250, self._update_live_status)
 
     def _update_recording_notices(self, recorder: MeetingAudioRecorder) -> None:
         """Apply the watch decision for the current state of the capture."""

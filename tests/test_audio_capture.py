@@ -29,7 +29,7 @@ from core.audio_recorder import (
     looks_like_system_capture_device,
     pad_to_length,
 )
-from core.capture_quality import VoiceBandDetector
+from core.capture_quality import VoiceBandDetector, loopback_reconnect_warning
 
 HOST_APIS = [
     {"name": "MME", "default_input_device": 1, "default_output_device": 4},
@@ -586,18 +586,29 @@ class _StubRecorder:
     def system_stalled_seconds(self) -> float:
         return self._stalled_seconds
 
+    def system_reconnects(self) -> int:
+        return 0
+
     def elapsed_seconds(self) -> float:
         return 3_600.0
 
 
 class CaptureQualityWarningTests(unittest.TestCase):
-    def report(self, peaks: dict[str, float], system_only: bool = False, stalled_seconds: float = 0.0) -> str:
+    def report(
+        self,
+        peaks: dict[str, float],
+        system_only: bool = False,
+        stalled_seconds: float = 0.0,
+        reconnects: int = 0,
+    ) -> str:
         stream = io.StringIO()
         with mock.patch("sys.stdout", stream):
             main.report_capture_quality(
                 _StubRecorder(peaks, stalled_seconds),  # type: ignore[arg-type]
                 system_only,
                 3_600.0,
+                15.0,
+                reconnects,
             )
         return stream.getvalue()
 
@@ -631,6 +642,27 @@ class CaptureQualityWarningTests(unittest.TestCase):
         text = self.report({"system": 0.2, "microphone": 0.1}, stalled_seconds=1.0)
 
         self.assertNotIn("dejo de recibir", text)
+
+    def test_reports_reopened_system_channels(self):
+        text = self.report({"system": 0.2, "microphone": 0.1}, reconnects=2)
+
+        self.assertIn("se reanudo 2 veces", text)
+
+    def test_no_reconnect_warning_without_reconnects(self):
+        text = self.report({"system": 0.2, "microphone": 0.1})
+
+        self.assertNotIn("se reanudo", text)
+
+
+class LoopbackReconnectWarningTests(unittest.TestCase):
+    def test_no_warning_without_reconnects(self):
+        self.assertIsNone(loopback_reconnect_warning(0))
+
+    def test_uses_the_singular_for_one_reconnect(self):
+        self.assertIn("1 vez", loopback_reconnect_warning(1) or "")
+
+    def test_uses_the_plural_for_many_reconnects(self):
+        self.assertIn("4 veces", loopback_reconnect_warning(4) or "")
 
 
 if __name__ == "__main__":

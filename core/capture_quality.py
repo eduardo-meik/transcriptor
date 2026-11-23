@@ -109,6 +109,18 @@ def loopback_stall_warning(
     )
 
 
+def loopback_reconnect_warning(reconnects: int) -> str | None:
+    """Describe a system track that had to be reopened during the recording."""
+
+    if reconnects <= 0:
+        return None
+    times = "1 vez" if reconnects == 1 else f"{reconnects} veces"
+    return (
+        f"El audio de SISTEMA se corto y se reanudo {times}: puede faltar audio durante esos "
+        "cortes. Comprueba la salida de audio de la reunion."
+    )
+
+
 def capture_warnings(peaks: dict[str, float], system_only: bool = False) -> list[str]:
     """Describe channels whose recorded signal may be missing or too quiet."""
 

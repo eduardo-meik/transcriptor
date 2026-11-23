@@ -31,6 +31,7 @@ from core.capture_quality import (
     SILENCE_PEAK,
     VERY_LOW_PEAK,
     capture_warnings,
+    loopback_reconnect_warning,
     loopback_stall_warning,
 )
 from core.capture_watch import CaptureDecision, CaptureSnapshot, CaptureWatch
@@ -1196,6 +1197,7 @@ class MeetingControlApp:
             backend="wasapi-loopback",
             loopback_device_index=self._loopback_devices[self.system_combo.get()],
             loopback_device_name=self._loopback_device_names[self.system_combo.get()],
+            stall_seconds=self.config.loopback_stall_seconds,
         )
         self.message_label.configure(text="")
         self._recording_notice = None
@@ -1240,10 +1242,15 @@ class MeetingControlApp:
             recording = recorder.stop()
             warnings = capture_warnings(recorder.session_peaks())
             stall_warning = loopback_stall_warning(
-                recorder.system_stalled_seconds(), recording.duration_seconds
+                recording.system_stalled_seconds,
+                recording.duration_seconds,
+                self.config.loopback_stall_seconds,
             )
             if stall_warning:
                 warnings.append(stall_warning)
+            reconnect_warning = loopback_reconnect_warning(recording.system_reconnects)
+            if reconnect_warning:
+                warnings.append(reconnect_warning)
             self._messages.put(CaptureSaved(recording.mixed_wav, warnings))
             transcriber = self._create_transcriber(diarize=self.config.enable_diarization)
             self._messages.put(

@@ -66,14 +66,15 @@ class MeetingGuiTests(unittest.TestCase):
             ):
                 output_dir = Path(temporary_dir)
                 app = MeetingControlApp.__new__(MeetingControlApp)
-                app.config = mock.Mock()
+                app.config = mock.Mock(loopback_stall_seconds=15.0)
                 app._output_dir = output_dir
                 app._session_summary_enabled = summary_enabled
                 app._messages = queue.Queue()
                 app._recorder = mock.Mock()
                 app._recorder.session_peaks.return_value = {"system": 0.1, "microphone": 0.1}
-                app._recorder.system_stalled_seconds.return_value = 0.0
                 app._recorder.stop.return_value.duration_seconds = 600.0
+                app._recorder.stop.return_value.system_stalled_seconds = 0.0
+                app._recorder.stop.return_value.system_reconnects = 0
                 transcript = mock.Mock(text="Synthetic meeting", markdown_path=output_dir / "transcript_raw.md")
                 order = []
                 transcriber = mock.Mock()

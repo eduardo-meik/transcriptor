@@ -346,6 +346,87 @@ class CaptureShutdownTests(unittest.TestCase):
 
         self.assertLess(recorder.stalled_seconds(), 1.0)
 
+    def test_watchdog_reopens_a_starved_stream(self):
+        recorder = WasapiLoopbackRecorder(Path("."))
+        recorder._started_at = 1.0
+        recorder.device = device(21, "AirPods")
+        with (
+            mock.patch("core.wasapi_loopback.time.monotonic", return_value=600.0),
+            mock.patch.object(recorder, "_reopen_stream") as reopen,
+        ):
+            recorder._watchdog_tick()
+
+        reopen.assert_called_once_with()
+        self.assertEqual(recorder._reconnect_attempts, 1)
+
+    def test_watchdog_waits_while_audio_is_arriving(self):
+        recorder = WasapiLoopbackRecorder(Path("."), stall_seconds=15.0)
+        recorder._started_at = 1.0
+        recorder._last_block_at = 590.0
+        with (
+            mock.patch("core.wasapi_loopback.time.monotonic", return_value=600.0),
+            mock.patch.object(recorder, "_reopen_stream") as reopen,
+        ):
+            recorder._watchdog_tick()
+
+        reopen.assert_not_called()
+
+    def test_watchdog_gives_up_and_reports_after_the_attempt_limit(self):
+        recorder = WasapiLoopbackRecorder(Path("."), stall_seconds=15.0, max_reconnects=2)
+        recorder._started_at = 1.0
+        with (
+            mock.patch("core.wasapi_loopback.time.monotonic", return_value=600.0),
+            mock.patch.object(recorder, "_reopen_stream", side_effect=OSError("gone")) as reopen,
+        ):
+            recorder._watchdog_tick()
+            recorder._watchdog_tick()
+            recorder._watchdog_tick()
+
+        self.assertEqual(reopen.call_count, 2)
+        self.assertIn("no se pudo reabrir", recorder._capture_error or "")
+
+    def test_pump_does_not_report_errors_during_a_requested_reopen(self):
+        recorder = WasapiLoopbackRecorder(Path("."))
+        recorder.device = device(21, "AirPods")
+        stream = recorder._stream = mock.Mock()
+        recorder._writer = mock.Mock()
+        recorder._reopen_requested = True
+        stream.read.side_effect = OSError("stream aborted")
+
+        recorder._pump()
+
+        self.assertIsNone(recorder._capture_error)
+
+    def test_reopen_keeps_the_writer_and_counts_the_reconnect(self):
+        recorder = WasapiLoopbackRecorder(Path("."))
+        recorder.device = device(21, "AirPods")
+        recorder._engine = mock.Mock()
+        recorder._pyaudio = mock.Mock()
+        recorder._pyaudio.paFloat32 = 1
+        recorder._writer = mock.Mock()
+        recorder._stream = mock.Mock()
+        recorder._thread = None
+        payload = np.zeros((1024, 2), dtype=np.float32).tobytes()
+        reads = {"count": 0}
+
+        def read(*_args, **_kwargs):
+            reads["count"] += 1
+            if reads["count"] == 1:
+                return payload
+            recorder._stop_flag.set()
+            return b""
+
+        new_stream = recorder._engine.open.return_value
+        new_stream.read.side_effect = read
+        recorder._reopen_stream()
+        if recorder._thread is not None:
+            recorder._thread.join(timeout=5)
+
+        self.assertEqual(recorder.reconnects, 1)
+        self.assertIs(recorder._stream, new_stream)
+        self.assertFalse(recorder._reopen_requested)
+        recorder._writer.write.assert_called_once()
+
     def test_successful_stop_still_mixes_finalized_wavs(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)

@@ -56,9 +56,12 @@ the meeting moves to another output device, or the app stops playing it, the
 capture thread parks in its read call and the system track silently freezes while
 the microphone keeps recording. Recorded sessions on this machine lost their
 system track after 24 and 78 minutes and one never received a single packet, so
-the window reports it live once the system channel has gone 15 seconds without
-delivering data, with a hint to check the output device, and the final capture
-report names the minute where the audio stopped.
+the app now reports it live once the system channel has gone
+`MEIK_LOOPBACK_STALL_SECONDS` without delivering data, and **reopens the loopback
+stream** on the same endpoint so capture resumes instead of staying dead (up to
+ten attempts, one second apart). The final capture report names the minute where
+the audio stopped and how many times the stream had to be reopened, so the gaps
+are visible in the meeting record.
 
 WASAPI device indexes can change when audio devices connect or disconnect. At
 recording start, the app resolves the selected output again by its full name

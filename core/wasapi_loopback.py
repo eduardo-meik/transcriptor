@@ -21,7 +21,7 @@ import numpy as np
 import soundfile as sf
 
 from core.audio_recorder import AudioChunkWriter, AudioRecorderError, load_resampled_mono
-from core.capture_quality import ACTIVITY_RMS, VoiceBandDetector
+from core.capture_quality import ACTIVITY_RMS, LOOPBACK_STALL_SECONDS, VoiceBandDetector
 
 LOOPBACK_SUFFIX = "[Loopback]"
 logger = logging.getLogger(__name__)
@@ -135,12 +135,16 @@ class WasapiLoopbackRecorder:
         device_name_hint: str | None = None,
         device_index: int | None = None,
         blocksize: int = 2048,
+        stall_seconds: float = LOOPBACK_STALL_SECONDS,
+        max_reconnects: int = 10,
     ) -> None:
         self.output_dir = output_dir
         self.target_sample_rate = target_sample_rate
         self.device_name_hint = device_name_hint
         self.device_index = device_index
         self.blocksize = blocksize
+        self.stall_seconds = stall_seconds
+        self.max_reconnects = max_reconnects
         self.device: LoopbackDevice | None = None
         self._raw_path = output_dir / "system_loopback_raw.wav"
         self._mono_path = output_dir / "system_loopback.wav"
@@ -148,6 +152,12 @@ class WasapiLoopbackRecorder:
         self._stream = None
         self._engine = None
         self._thread: threading.Thread | None = None
+        self._watchdog: threading.Thread | None = None
+        self._stream_lock = threading.Lock()
+        self._pyaudio = None
+        self._reopen_requested = False
+        self._reconnect_attempts = 0
+        self._reconnects = 0
         self._stop_flag = threading.Event()
         self._started_at: float | None = None
         self._level_lock = threading.Lock()
@@ -256,6 +266,10 @@ class WasapiLoopbackRecorder:
 
         self._stop_flag.clear()
         self._capture_error = None
+        self._pyaudio = pyaudio
+        self._reopen_requested = False
+        self._reconnect_attempts = 0
+        self._reconnects = 0
         with self._level_lock:
             self._last_activity_at = None
             self._last_voice_at = None
@@ -263,8 +277,90 @@ class WasapiLoopbackRecorder:
         self._voice_detector = VoiceBandDetector(self.device.sample_rate)
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
+        self._watchdog = threading.Thread(target=self._watch_dog, daemon=True)
+        self._watchdog.start()
         self._started_at = time.monotonic()
         return self.device
+
+    def _watch_dog(self) -> None:
+        """Reopen the stream when the endpoint stops delivering audio.
+
+        WASAPI loopback blocks in ``read`` once its endpoint stops rendering, and
+        it never recovers by itself: the system track stayed frozen for hours on
+        real meetings. Reopening is the only way to resume without the user
+        noticing after the fact.
+        """
+
+        while not self._stop_flag.wait(1.0):
+            try:
+                self._watchdog_tick()
+            except Exception:  # pragma: no cover - defensive thread boundary
+                logger.exception("Loopback watchdog failed")
+
+    def _watchdog_tick(self) -> None:
+        """Try to reopen the stream once if it has been starved too long."""
+
+        if self._reopen_requested or self.stalled_seconds() < self.stall_seconds:
+            return
+        if self._reconnect_attempts >= self.max_reconnects:
+            return
+        self._reconnect_attempts += 1
+        logger.warning(
+            "Loopback delivered no audio for %.0f s; reopening the capture stream (%d/%d)",
+            self.stalled_seconds(),
+            self._reconnect_attempts,
+            self.max_reconnects,
+        )
+        try:
+            self._reopen_stream()
+        except Exception as exc:  # device gone, format change, engine error
+            logger.warning("Could not reopen the loopback stream: %s", exc)
+            if self._reconnect_attempts >= self.max_reconnects:
+                self._capture_error = (
+                    "Se interrumpio la captura WASAPI y no se pudo reabrir: "
+                    f"{exc}"
+                )
+
+    def _reopen_stream(self) -> None:
+        """Close the starved stream and open a fresh one for the same endpoint."""
+
+        if self._engine is None or self.device is None or self._pyaudio is None:
+            raise AudioRecorderError("La captura WASAPI ya se cerro.")
+        with self._stream_lock:
+            self._reopen_requested = True
+            old_stream = self._stream
+            self._stream = None
+        if old_stream is not None:
+            for stop_step in (old_stream.stop_stream, old_stream.close):
+                try:
+                    stop_step()
+                except Exception:  # closing a blocked stream often raises
+                    logger.debug("Ignoring an error while closing the starved stream")
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        stream = self._engine.open(
+            format=self._pyaudio.paFloat32,
+            channels=self.device.channels,
+            rate=self.device.sample_rate,
+            input=True,
+            input_device_index=self.device.index,
+            frames_per_buffer=self.blocksize,
+        )
+        with self._stream_lock:
+            self._stream = stream
+            self._reopen_requested = False
+            with self._level_lock:
+                self._last_block_at = time.monotonic()
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
+        self._reconnects += 1
+        logger.info("Loopback capture resumed on %s", self.device.clean_name)
+
+    @property
+    def reconnects(self) -> int:
+        """Return how many times the stream had to be reopened."""
+
+        return self._reconnects
 
     def _pump(self) -> None:
         """Read blocks from the loopback stream and forward them to the writer."""
@@ -272,10 +368,13 @@ class WasapiLoopbackRecorder:
         assert self._stream is not None and self._writer is not None and self.device is not None
         channels = self.device.channels
         while not self._stop_flag.is_set():
+            stream = self._stream
+            if stream is None:
+                break
             try:
-                raw = self._stream.read(self.blocksize, exception_on_overflow=False)
+                raw = stream.read(self.blocksize, exception_on_overflow=False)
             except self._audio_errors as exc:
-                if not self._stop_flag.is_set():
+                if not self._stop_flag.is_set() and not self._reopen_requested:
                     self._capture_error = f"Se interrumpio la captura WASAPI: {exc}"
                     logger.exception("WASAPI loopback capture interrupted")
                 break
@@ -379,18 +478,22 @@ class WasapiLoopbackRecorder:
         self._stop_flag.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
+        if self._watchdog is not None:
+            self._watchdog.join(timeout=5)
+            self._watchdog = None
 
-        if self._stream is not None:
+        with self._stream_lock:
+            stream = self._stream
+            self._stream = None
+        if stream is not None:
             try:
-                self._stream.stop_stream()
+                stream.stop_stream()
             except self._audio_errors as exc:
                 errors.append(f"Al detener el stream WASAPI: {exc}")
             try:
-                self._stream.close()
+                stream.close()
             except self._audio_errors as exc:
                 errors.append(f"Al cerrar el stream WASAPI: {exc}")
-            finally:
-                self._stream = None
 
         if self._thread is not None:
             self._thread.join(timeout=5)

@@ -11,7 +11,12 @@ import time
 from datetime import datetime
 
 from core.audio_recorder import AudioDeviceSelection, AudioRecorderError, MeetingAudioRecorder
-from core.capture_quality import LOOPBACK_STALL_SECONDS, capture_warnings, loopback_stall_warning
+from core.capture_quality import (
+    LOOPBACK_STALL_SECONDS,
+    capture_warnings,
+    loopback_reconnect_warning,
+    loopback_stall_warning,
+)
 from core.config import load_config
 from core.logging_setup import configure_logging
 from core.summarizer import MeetingSummarizer, SummaryConfig, SummaryError
@@ -97,6 +102,7 @@ def report_capture_quality(
     system_only: bool,
     duration_seconds: float = 0.0,
     stall_seconds: float = LOOPBACK_STALL_SECONDS,
+    reconnects: int = 0,
 ) -> None:
     """Report the recorded signal level and warn when a channel captured nothing.
 
@@ -117,6 +123,9 @@ def report_capture_quality(
     )
     if stall_warning:
         warnings.append(stall_warning)
+    reconnect_warning = loopback_reconnect_warning(reconnects or recorder.system_reconnects())
+    if reconnect_warning:
+        warnings.append(reconnect_warning)
 
     print(f"Niveles grabados: sistema {_db_label(system_peak)} | microfono {_db_label(microphone_peak)}")
     if not warnings:
@@ -251,6 +260,7 @@ def main() -> int:
         loopback_device_index=args.system_device if args.backend == "wasapi-loopback" else None,
         microphone_device_name=mic_name,
         system_only=args.system_only,
+        stall_seconds=config.loopback_stall_seconds,
     )
 
     if args.check_devices:
@@ -311,7 +321,11 @@ def main() -> int:
         recording = recorder.stop()
         print(f"Saved mixed audio: {recording.mixed_wav}")
         report_capture_quality(
-            recorder, args.system_only, recording.duration_seconds, config.loopback_stall_seconds
+            recorder,
+            args.system_only,
+            recording.duration_seconds,
+            config.loopback_stall_seconds,
+            recording.system_reconnects,
         )
 
         transcriber = FasterWhisperTranscriber(transcriber_config)

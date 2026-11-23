@@ -21,6 +21,98 @@ class FakeModel:
         return iter(self.by_name[Path(path).name]), SimpleNamespace(language="es")
 
 
+class ChunkedTranscriptionTest(unittest.TestCase):
+    """Long tracks must be decoded in chunks: one pass drifts into repeat loops.
+
+    A two-hour track transcribed in a single call produced minutes of "No, no, no";
+    the same stretch as a short file transcribes correctly.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.audio = self.dir / "long.wav"
+        self.audio.write_bytes(b"\0" * 100)
+        self.transcriber = tr.FasterWhisperTranscriber(tr.TranscriptionConfig(device="cpu"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_chunk_ranges_cover_the_whole_audio(self):
+        self.assertEqual(tr._chunk_ranges(600, 1200), [(0.0, 600)])
+        self.assertEqual(tr._chunk_ranges(2400, 1200), [(0.0, 1200.0), (1200.0, 2400.0)])
+        self.assertEqual(
+            tr._chunk_ranges(3700, 1200),
+            [(0.0, 1200.0), (1200.0, 2400.0), (2400.0, 3600.0), (3600.0, 3700)],
+        )
+
+    def test_long_audio_is_transcribed_in_chunks_with_offset_timestamps(self):
+        calls = []
+
+        def fake_extract(source, target, start, end):
+            calls.append((start, end))
+            target.write_bytes(b"\0" * 100)
+
+        chunks = {
+            "chunk_0000000.wav": [_seg(1.0, 2.0, "hola")],
+            "chunk_0001200.wav": [_seg(1.0, 2.0, "mundo")],
+            "chunk_0002400.wav": [_seg(5.0, 6.0, "adios")],
+        }
+        with (
+            mock.patch.object(tr, "_audio_duration", return_value=3000.0),
+            mock.patch.object(tr, "_ffmpeg_executable", return_value="ffmpeg"),
+            mock.patch.object(tr, "_extract_wav_chunk", side_effect=fake_extract),
+        ):
+            _, segments, _ = self.transcriber._run_model(FakeModel(chunks), self.audio)
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([segment["text"] for segment in segments], ["hola", "mundo", "adios"])
+        self.assertEqual(segments[0]["start"], 1.0)
+        self.assertEqual(segments[1]["start"], 1201.0)
+        self.assertEqual(segments[2]["start"], 2405.0)
+
+    def test_short_audio_is_transcribed_in_one_call(self):
+        model = FakeModel({"long.wav": [_seg(0.0, 1.0, "hola")]})
+
+        with (
+            mock.patch.object(tr, "_audio_duration", return_value=300.0),
+            mock.patch.object(tr, "_extract_wav_chunk") as extract,
+        ):
+            _, segments, _ = self.transcriber._run_model(model, self.audio)
+
+        extract.assert_not_called()
+        self.assertEqual(len(segments), 1)
+
+    def test_without_ffmpeg_the_long_track_is_transcribed_in_one_call(self):
+        model = FakeModel({"long.wav": [_seg(0.0, 1.0, "hola")]})
+
+        with (
+            mock.patch.object(tr, "_audio_duration", return_value=7200.0),
+            mock.patch.object(tr, "_ffmpeg_executable", return_value=None),
+            mock.patch.object(tr, "_extract_wav_chunk") as extract,
+        ):
+            _, segments, _ = self.transcriber._run_model(model, self.audio)
+
+        extract.assert_not_called()
+        self.assertEqual(len(segments), 1)
+
+    def test_progress_is_reported_against_the_whole_recording(self):
+        reported = []
+        self.transcriber.on_progress = lambda done, total: reported.append((done, total))
+        chunks = {
+            "chunk_0000000.wav": [_seg(10.0, 20.0, "hola")],
+            "chunk_0001200.wav": [_seg(10.0, 20.0, "mundo")],
+        }
+        with (
+            mock.patch.object(tr, "_audio_duration", return_value=2400.0),
+            mock.patch.object(tr, "_ffmpeg_executable", return_value="ffmpeg"),
+            mock.patch.object(tr, "_extract_wav_chunk"),
+        ):
+            self.transcriber._run_model(FakeModel(chunks), self.audio)
+
+        self.assertEqual(reported, [(20.0, 2400.0), (1220.0, 2400.0)])
+
+
 class TranscribeTracksTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -191,8 +283,7 @@ class TranscribeTracksTest(unittest.TestCase):
             with self.assertRaisesRegex(tr.TranscriptionError, "WhisperX transcription failed"):
                 transcriber._transcribe_whisperx_segments(self.sys)
 
-    def test_default_spanish_prompt(self):
-        self.assertEqual(self._transcriber()._transcribe_kwargs()["initial_prompt"], tr.DEFAULT_SPANISH_PROMPT)
+    def test_default_spanish_prompt(self):        self.assertEqual(self._transcriber()._transcribe_kwargs()["initial_prompt"], tr.DEFAULT_SPANISH_PROMPT)
 
 
 if __name__ == "__main__":

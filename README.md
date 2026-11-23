@@ -77,8 +77,7 @@ failed capture is not presented as a completed meeting. A loopback read failure
 is logged and reported when recording stops. No missing audio is reconstructed.
 
 The **Reuniones** tab lists completed meetings and saved recordings awaiting
-transcription, with their title, date, and recorded audio duration. Pending
-recordings show **Pendiente** in the transcription column and use the folder name
+transcription, with their title, date, and recorded audio duration. Pendingrecordings show **Pendiente** in the transcription column and use the folder name
 until a transcript or manual title exists. Without mixed audio, duration is the
 longest available source track, not a guarantee that every source was captured
 for that long. Select a meeting and choose **Cambiar nombre** to set a manual
@@ -98,7 +97,12 @@ Use **Actualizar** to refresh the list.
    `transcript_segments.md` are saved in the original meeting folder.
 
 Recovery uses the configured Whisper model, language, GPU/CPU fallback, glossary,
-and participant diarization settings. A microphone-only recording is transcribed
+and participant diarization settings. Tracks longer than 20 minutes are
+transcribed in consecutive chunks (FFmpeg cuts each window) and the timestamps are
+joined back together: a single pass over a two-hour track lets the decoder drift
+into repetition loops, while the same audio as short files transcribes cleanly.
+Without FFmpeg installed, the track is transcribed in one pass.
+A microphone-only recording is transcribed
 as **Yo** without participant diarization. It prefers separate microphone/system
 tracks (WAV, or MP3 when WAV is absent), avoiding duplicate derived system tracks;
 if only `meeting_audio.wav` or `meeting_audio.mp3` exists, it uses that mix.

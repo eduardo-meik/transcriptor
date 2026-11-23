@@ -9,8 +9,11 @@ import difflib
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import sysconfig
+import tempfile
 from typing import Any
 
 
@@ -51,6 +54,10 @@ OUTPUT_ENCODING = "utf-8-sig"
 DEFAULT_SPANISH_PROMPT = (
     "Reunión en español. Transcripción con tildes y signos: ¿qué?, ¡sí!, información, también."
 )
+
+# Chunk size for long recordings: small enough that the decoder cannot drift into
+# repetition loops, large enough to keep the sentence context useful.
+CHUNK_MAX_SECONDS = 20 * 60
 
 
 class TranscriptionError(RuntimeError):
@@ -211,10 +218,31 @@ class FasterWhisperTranscriber:
         return None
 
     def _run_model(self, model: WhisperModel, audio_path: Path) -> tuple[WhisperModel, list[Any], Any]:
+        """Transcribe one file, splitting long audio into independent chunks.
+
+        Whisper decodes with the previous text as context, and on a two-hour
+        track that context can lock the decoder into repetition loops ("No, no,
+        no" for a minute). Cutting the audio into chunks resets that state; the
+        same stretch transcribed as a short file comes out clean.
+        """
+
+        duration = _audio_duration(audio_path, [])
+        if duration is None or duration <= CHUNK_MAX_SECONDS or _ffmpeg_executable() is None:
+            return self._run_model_once(model, audio_path)
+        return self._run_model_in_chunks(model, audio_path, duration)
+
+    def _run_model_once(
+        self,
+        model: WhisperModel,
+        audio_path: Path,
+        *,
+        progress_offset: float = 0.0,
+        progress_total: float | None = None,
+    ) -> tuple[WhisperModel, list[Any], Any]:
         transcribe_kwargs = self._transcribe_kwargs()
         try:
             segments, info = model.transcribe(str(audio_path), **transcribe_kwargs)
-            return model, self._consume_segments(segments, info), info
+            return model, self._consume_segments(segments, info, progress_offset, progress_total), info
         except (RuntimeError, ValueError, OSError) as exc:
             # CUDA libraries (for example cublas64_12.dll) can fail lazily on the
             # first real inference rather than when the model is constructed, so
@@ -226,19 +254,57 @@ class FasterWhisperTranscriber:
             model = WhisperModel(self.config.model_size, device="cpu", compute_type="int8")
             try:
                 segments, info = model.transcribe(str(audio_path), **transcribe_kwargs)
-                return model, self._consume_segments(segments, info), info
+                return (
+                    model,
+                    self._consume_segments(segments, info, progress_offset, progress_total),
+                    info,
+                )
             except (RuntimeError, ValueError, OSError) as retry_exc:
                 raise TranscriptionError(f"Transcription failed on CPU as well: {retry_exc}") from retry_exc
 
-    def _consume_segments(self, segments: Any, info: Any) -> list[Any]:
+    def _run_model_in_chunks(
+        self, model: WhisperModel, audio_path: Path, duration: float
+    ) -> tuple[WhisperModel, list[Any], Any]:
+        merged: list[dict[str, Any]] = []
+        info: Any = None
+        with tempfile.TemporaryDirectory(prefix="transcriptor-chunks-") as temporary_dir:
+            for start, end in _chunk_ranges(duration, CHUNK_MAX_SECONDS):
+                chunk_path = Path(temporary_dir) / f"chunk_{int(start):07d}.wav"
+                _extract_wav_chunk(audio_path, chunk_path, start, end)
+                model, chunk_segments, info = self._run_model_once(
+                    model,
+                    chunk_path,
+                    progress_offset=start,
+                    progress_total=duration,
+                )
+                for segment in chunk_segments:
+                    text = _get_segment_text(segment)
+                    if not text:
+                        continue
+                    merged.append(
+                        {
+                            "start": float(_get_value(segment, "start", 0.0)) + start,
+                            "end": float(_get_value(segment, "end", 0.0)) + start,
+                            "text": text,
+                        }
+                    )
+        return model, merged, info
+
+    def _consume_segments(
+        self,
+        segments: Any,
+        info: Any,
+        progress_offset: float = 0.0,
+        progress_total: float | None = None,
+    ) -> list[Any]:
         if self.on_progress is None:
             return list(segments)
-        total = float(getattr(info, "duration", 0.0) or 0.0)
+        total = float(progress_total if progress_total is not None else getattr(info, "duration", 0.0) or 0.0)
         collected: list[Any] = []
         for segment in segments:
             collected.append(segment)
             if total > 0:
-                end = float(getattr(segment, "end", 0.0) or 0.0)
+                end = progress_offset + float(getattr(segment, "end", 0.0) or 0.0)
                 self.on_progress(min(end, total), total)
         return collected
 
@@ -505,6 +571,56 @@ def _audio_duration(audio_path: Path, segments: list[Any]) -> float | None:
         pass
     ends = [float(_get_value(segment, "end", 0.0) or 0.0) for segment in segments]
     return max(ends) if ends and max(ends) > 0 else None
+
+
+def _ffmpeg_executable() -> str | None:
+    """Return the ffmpeg path, or ``None`` when the tool is not installed."""
+
+    return shutil.which("ffmpeg")
+
+
+def _chunk_ranges(duration_seconds: float, chunk_seconds: float) -> list[tuple[float, float]]:
+    """Split a duration into consecutive ``(start, end)`` windows."""
+
+    if chunk_seconds <= 0 or duration_seconds <= chunk_seconds:
+        return [(0.0, max(duration_seconds, 0.0))]
+    ranges: list[tuple[float, float]] = []
+    start = 0.0
+    while start < duration_seconds - 0.5:
+        ranges.append((start, min(start + chunk_seconds, duration_seconds)))
+        start += chunk_seconds
+    return ranges
+
+
+def _extract_wav_chunk(source: Path, target: Path, start: float, end: float) -> None:
+    """Cut ``start``-``end`` seconds out of ``source`` into a PCM WAV."""
+
+    executable = _ffmpeg_executable()
+    if executable is None:
+        raise TranscriptionError("FFmpeg is required to split long recordings into chunks.")
+    command = [
+        executable,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-ss",
+        f"{start:.3f}",
+        "-to",
+        f"{end:.3f}",
+        "-i",
+        str(source),
+        "-acodec",
+        "pcm_s16le",
+        str(target),
+    ]
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        raise TranscriptionError(
+            f"Could not split {source.name} at {start:.0f}-{end:.0f} s: {str(detail)[:200]}"
+        ) from exc
 
 
 def _looks_like_cuda_runtime_error(exc: BaseException) -> bool:

@@ -14,6 +14,8 @@ import sounddevice as sd
 import soundfile as sf
 from scipy.signal import resample_poly
 
+from core.capture_quality import ACTIVITY_RMS, VoiceBandDetector
+
 
 class AudioRecorderError(RuntimeError):
     """Raised when audio recording cannot start or finish cleanly."""
@@ -114,6 +116,17 @@ class MeetingAudioRecorder:
         # Peak per source across the whole session, so a silent channel can be
         # reported after recording instead of only being noticed in the transcript.
         self._session_peaks: dict[str, float] = {"system": 0.0, "microphone": 0.0}
+        # Last moment any source delivered real audio. Feeds the silence
+        # auto-stop, which is what keeps a forgotten recording from growing for
+        # hours after the meeting ended.
+        self._activity_lock = threading.Lock()
+        self._last_activity_at: float | None = None
+        self._last_voice_at: float | None = None
+        # Last moment each source delivered any block at all, silent or not. A
+        # stream that stops delivering is a broken channel, not a quiet meeting.
+        self._last_block_at: dict[str, float] = {}
+        self._voice_detectors: dict[str, VoiceBandDetector] = {}
+        self._last_system_stall_seconds = 0.0
 
     def levels(self) -> dict[str, float]:
         """Return peak amplitude per source since the last call, then reset it."""
@@ -140,6 +153,104 @@ class MeetingAudioRecorder:
         if self._started_at is None:
             return 0.0
         return time.monotonic() - self._started_at
+
+    def last_activity_at(self) -> float | None:
+        """Return when the capture last delivered real audio, as a monotonic time."""
+
+        with self._activity_lock:
+            last_activity = self._last_activity_at
+        if self._loopback is not None:
+            loopback_activity = self._loopback.last_activity_at()
+            if loopback_activity is not None and (last_activity is None or loopback_activity > last_activity):
+                last_activity = loopback_activity
+        return last_activity
+
+    def has_audio_activity(self) -> bool:
+        """Return whether any source captured real audio during this session."""
+
+        return self.last_activity_at() is not None
+
+    def silence_seconds(self) -> float:
+        """Return how long the capture has gone without real audio.
+
+        Before the first captured sound the count starts at recording start, so a
+        session waiting for the meeting to begin keeps reporting silence.
+        """
+
+        if self._started_at is None:
+            return 0.0
+        reference = self.last_activity_at() or self._started_at
+        return max(0.0, time.monotonic() - reference)
+
+    def last_voice_at(self) -> float | None:
+        """Return when the capture last delivered human voice, as a monotonic time."""
+
+        with self._activity_lock:
+            last_voice = self._last_voice_at
+        if self._loopback is not None:
+            loopback_voice = self._loopback.last_voice_at()
+            if loopback_voice is not None and (last_voice is None or loopback_voice > last_voice):
+                last_voice = loopback_voice
+        return last_voice
+
+    def has_voice_activity(self) -> bool:
+        """Return whether any source captured human voice during this session."""
+
+        return self.last_voice_at() is not None
+
+    def voice_silence_seconds(self) -> float:
+        """Return how long the capture has gone without human voice."""
+
+        if self._started_at is None:
+            return 0.0
+        reference = self.last_voice_at() or self._started_at
+        return max(0.0, time.monotonic() - reference)
+
+    def system_stalled_seconds(self) -> float:
+        """Return how long the meeting-audio channel has gone without delivering data.
+
+        The loopback stream parks in ``read`` when its endpoint stops rendering,
+        so this is the only signal that the meeting audio is no longer arriving.
+        After stopping it keeps the value measured at the end of the session, so
+        the capture report can name the minute where the audio stopped.
+        """
+
+        if self._started_at is None:
+            return self._last_system_stall_seconds
+        if self._loopback is not None:
+            return self._loopback.stalled_seconds()
+        with self._level_lock:
+            last_block = self._last_block_at.get("system")
+        reference = last_block if last_block is not None else self._started_at
+        return max(0.0, time.monotonic() - reference)
+
+    def silence_autostop_due(self, timeout_seconds: float) -> bool:
+        """Return whether the capture has been silent long enough to stop itself.
+
+        A recording that never captured any audio is left alone: it is usually
+        waiting for the meeting and stopping it would discard the session the
+        user is preparing.
+        """
+
+        if timeout_seconds <= 0 or self._started_at is None or not self.has_audio_activity():
+            return False
+        return self.silence_seconds() >= timeout_seconds
+
+    def _mark_activity(self) -> None:
+        with self._activity_lock:
+            self._last_activity_at = time.monotonic()
+
+    def _mark_voice(self) -> None:
+        with self._activity_lock:
+            self._last_voice_at = time.monotonic()
+
+    def _voice_detector(self, label: str, sample_rate: int) -> VoiceBandDetector:
+        with self._activity_lock:
+            detector = self._voice_detectors.get(label)
+            if detector is None or detector.sample_rate != sample_rate:
+                detector = VoiceBandDetector(sample_rate)
+                self._voice_detectors[label] = detector
+            return detector
 
     @staticmethod
     def list_devices() -> str:
@@ -290,6 +401,13 @@ class MeetingAudioRecorder:
         if self._started_at is not None:
             raise AudioRecorderError("Recording is already running.")
 
+        with self._activity_lock:
+            self._last_activity_at = None
+            self._last_voice_at = None
+            self._voice_detectors.clear()
+        with self._level_lock:
+            self._last_block_at.clear()
+        self._last_system_stall_seconds = 0.0
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._system_raw_path = self.output_dir / "system_raw.wav"
         self._microphone_raw_path = self.output_dir / "microphone_raw.wav"
@@ -342,6 +460,7 @@ class MeetingAudioRecorder:
             raise AudioRecorderError("Recording is not running.")
 
         duration = time.monotonic() - self._started_at
+        self._last_system_stall_seconds = self.system_stalled_seconds()
         self._stop_capture()
 
         mixed_path = self.output_dir / "meeting_audio.wav"
@@ -411,7 +530,7 @@ class MeetingAudioRecorder:
                 device=capture_device,
                 channels=channels,
                 dtype="float32",
-                callback=self._make_callback(writer, "system"),
+                callback=self._make_callback(writer, "system", sample_rate),
                 extra_settings=self.wasapi_settings(capture_device),
             )
             stream.start()
@@ -439,7 +558,7 @@ class MeetingAudioRecorder:
                 device=microphone_device,
                 channels=channels,
                 dtype="float32",
-                callback=self._make_callback(writer, "microphone"),
+                callback=self._make_callback(writer, "microphone", sample_rate),
                 extra_settings=self.wasapi_settings(microphone_device),
             )
             stream.start()
@@ -498,7 +617,7 @@ class MeetingAudioRecorder:
             f"Tried sample rates {sample_rates} and channels {channel_counts}."
         )
 
-    def _make_callback(self, writer: AudioChunkWriter, label: str) -> sd.CallbackFlags:
+    def _make_callback(self, writer: AudioChunkWriter, label: str, sample_rate: int) -> sd.CallbackFlags:
         def callback(
             indata: np.ndarray,
             _frames: int,
@@ -508,23 +627,33 @@ class MeetingAudioRecorder:
             if status:
                 print(f"Audio warning ({label}): {status}")
             writer.write(indata)
-            self.record_level(label, indata)
+            self.record_level(label, indata, sample_rate)
 
         return callback  # type: ignore[return-value]
 
-    def record_level(self, label: str, indata: np.ndarray) -> None:
-        """Track the peak amplitude seen for a source since the last ``levels()`` call."""
+    def record_level(self, label: str, indata: np.ndarray, sample_rate: int | None = None) -> None:
+        """Track the peak amplitude seen for a source since the last ``levels()`` call.
+
+        ``sample_rate`` enables the speech-band check that feeds the "does the
+        meeting continue?" prompt; without it only levels are updated.
+        """
 
         array = np.asarray(indata, dtype=np.float32)
         mono = array.mean(axis=1) if array.ndim > 1 else array
         if mono.size == 0:
             return
         peak = float(np.max(np.abs(mono)))
+        if float(np.sqrt(np.mean(np.square(mono, dtype=np.float64)))) >= ACTIVITY_RMS:
+            self._mark_activity()
+        if sample_rate is not None and self._voice_detector(label, sample_rate).is_voice(mono):
+            self._mark_voice()
+        now = time.monotonic()
         with self._level_lock:
             if peak > self._levels.get(label, 0.0):
                 self._levels[label] = peak
             if peak > self._session_peaks.get(label, 0.0):
                 self._session_peaks[label] = peak
+            self._last_block_at[label] = now
 
     def _close_streams(self) -> None:
         errors: list[str] = []

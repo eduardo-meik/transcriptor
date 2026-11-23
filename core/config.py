@@ -9,6 +9,8 @@ from typing import Literal
 
 from dotenv import load_dotenv
 
+from core.capture_watch import CaptureWatchConfig
+
 
 SummaryProvider = Literal["openrouter", "anthropic", "google", "lmstudio"]
 
@@ -86,6 +88,12 @@ class AppConfig:
     allow_cpu_fallback: bool = True
     initial_prompt: str | None = _load_whisper_glossary()
     enable_diarization: bool = True
+    silence_autostop_seconds: float = 600.0
+    voice_prompt_seconds: float = 120.0
+    loopback_stall_seconds: float = 15.0
+    max_recording_seconds: float = 8 * 3_600
+    min_free_disk_gb: float = 2.0
+    critical_free_disk_gb: float = 0.5
     summary_provider: SummaryProvider = "openrouter"
     anthropic_model: str = "claude-3-5-sonnet-latest"
     google_model: str = "gemini-1.5-pro"
@@ -102,6 +110,9 @@ def load_config() -> AppConfig:
     # whatever directory the command happened to be launched from.
     output_root_env = os.getenv("MEIK_OUTPUT_ROOT")
     output_root = Path(output_root_env).expanduser() if output_root_env else PROJECT_ROOT / "outputs"
+    silence_autostop_minutes = float(os.getenv("MEIK_SILENCE_AUTOSTOP_MINUTES", "10") or "10")
+    voice_prompt_minutes = float(os.getenv("MEIK_VOICE_PROMPT_MINUTES", "2") or "2")
+    max_recording_hours = float(os.getenv("MEIK_MAX_RECORDING_HOURS", "8") or "8")
     return AppConfig(
         output_root=output_root,
         sample_rate=int(os.getenv("MEIK_SAMPLE_RATE", "16000")),
@@ -115,8 +126,29 @@ def load_config() -> AppConfig:
         initial_prompt=prompt,
         enable_diarization=os.getenv("WHISPER_ENABLE_DIARIZATION", "true").lower()
         in {"1", "true", "yes", "y"},
+        silence_autostop_seconds=max(0.0, silence_autostop_minutes * 60.0),
+        voice_prompt_seconds=max(0.0, voice_prompt_minutes * 60.0),
+        loopback_stall_seconds=max(1.0, float(os.getenv("MEIK_LOOPBACK_STALL_SECONDS", "15") or "15")),
+        max_recording_seconds=max(0.0, max_recording_hours * 3_600.0),
+        min_free_disk_gb=max(0.0, float(os.getenv("MEIK_MIN_FREE_DISK_GB", "2") or "2")),
+        critical_free_disk_gb=max(
+            0.0, float(os.getenv("MEIK_CRITICAL_FREE_DISK_GB", "0.5") or "0.5")
+        ),
         summary_provider=os.getenv("SUMMARY_PROVIDER", "openrouter"),  # type: ignore[arg-type]
         anthropic_model=os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-latest"),
         google_model=os.getenv("GOOGLE_MODEL", "gemini-1.5-pro"),
         openrouter_model=os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL),
+    )
+
+
+def capture_watch_config(config: AppConfig) -> CaptureWatchConfig:
+    """Build the running-capture thresholds from the application configuration."""
+
+    return CaptureWatchConfig(
+        silence_autostop_seconds=config.silence_autostop_seconds,
+        voice_prompt_seconds=config.voice_prompt_seconds,
+        stall_seconds=config.loopback_stall_seconds,
+        max_recording_seconds=config.max_recording_seconds,
+        min_free_disk_gb=config.min_free_disk_gb,
+        critical_free_disk_gb=config.critical_free_disk_gb,
     )

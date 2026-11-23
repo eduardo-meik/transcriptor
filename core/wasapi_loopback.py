@@ -21,6 +21,7 @@ import numpy as np
 import soundfile as sf
 
 from core.audio_recorder import AudioChunkWriter, AudioRecorderError, load_resampled_mono
+from core.capture_quality import ACTIVITY_RMS, VoiceBandDetector
 
 LOOPBACK_SUFFIX = "[Loopback]"
 logger = logging.getLogger(__name__)
@@ -152,6 +153,13 @@ class WasapiLoopbackRecorder:
         self._level_lock = threading.Lock()
         self._level = 0.0
         self._session_peak = 0.0
+        self._last_activity_at: float | None = None
+        self._last_voice_at: float | None = None
+        # A loopback stream that stops delivering packets blocks in ``read`` and
+        # never returns, so the last delivered block is the only evidence that
+        # the meeting audio is still arriving.
+        self._last_block_at: float | None = None
+        self._voice_detector: VoiceBandDetector | None = None
         self._audio_errors: tuple[type[BaseException], ...] = (OSError, RuntimeError, ValueError)
         self._capture_error: str | None = None
 
@@ -248,6 +256,11 @@ class WasapiLoopbackRecorder:
 
         self._stop_flag.clear()
         self._capture_error = None
+        with self._level_lock:
+            self._last_activity_at = None
+            self._last_voice_at = None
+            self._last_block_at = None
+        self._voice_detector = VoiceBandDetector(self.device.sample_rate)
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
         self._started_at = time.monotonic()
@@ -269,6 +282,9 @@ class WasapiLoopbackRecorder:
             if self._stop_flag.is_set():
                 break
             if not raw:
+                # PyAudio can hand back an empty buffer while the endpoint is
+                # starved; sleeping keeps this from becoming a busy wait.
+                time.sleep(0.01)
                 continue
             audio = np.frombuffer(raw, dtype=np.float32)
             if channels > 1:
@@ -278,11 +294,20 @@ class WasapiLoopbackRecorder:
             mono = audio.mean(axis=1) if audio.ndim > 1 else audio
             if mono.size:
                 peak = float(np.max(np.abs(mono)))
+                rms = float(np.sqrt(np.mean(np.square(mono, dtype=np.float64))))
+                detector = self._voice_detector
+                is_voice = detector.is_voice(mono) if detector is not None else False
+                now = time.monotonic()
                 with self._level_lock:
                     if peak > self._level:
                         self._level = peak
                     if peak > self._session_peak:
                         self._session_peak = peak
+                    if rms >= ACTIVITY_RMS:
+                        self._last_activity_at = now
+                    if is_voice:
+                        self._last_voice_at = now
+                    self._last_block_at = now
 
     def levels(self) -> float:
         """Return the peak amplitude since the last call, then reset it."""
@@ -291,6 +316,28 @@ class WasapiLoopbackRecorder:
             value = self._level
             self._level = 0.0
         return value
+
+    def last_activity_at(self) -> float | None:
+        """Return when the last block carried real audio, as a monotonic time."""
+
+        with self._level_lock:
+            return self._last_activity_at
+
+    def last_voice_at(self) -> float | None:
+        """Return when the last block carried human voice, as a monotonic time."""
+
+        with self._level_lock:
+            return self._last_voice_at
+
+    def stalled_seconds(self) -> float:
+        """Return how long the loopback has gone without delivering audio packets."""
+
+        if self._started_at is None:
+            return 0.0
+        with self._level_lock:
+            last_block = self._last_block_at
+        reference = last_block if last_block is not None else self._started_at
+        return max(0.0, time.monotonic() - reference)
 
     def session_peak(self) -> float:
         """Return the highest amplitude seen since the recording started."""

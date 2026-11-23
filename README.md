@@ -38,6 +38,19 @@ tone, fan noise, and keyboard clicks do not count. The prompt repeats only while
 the voice silence lasts, and the checkbox **Preguntar si la reunion continua tras 2
 min sin voz** turns it off.
 
+The same watchdog guards the session limits: it warns when free disk space drops
+below `MEIK_MIN_FREE_DISK_GB`, stops before the volume fills up
+(`MEIK_CRITICAL_FREE_DISK_GB`), and warns one hour before the
+`MEIK_MAX_RECORDING_HOURS` cap before stopping at it. Every threshold lives in
+`.env`, so the policy can change without touching the window.
+
+Warnings are written to `logs/transcriptor.log` next to the app (rotating, three
+files of 2 MB; `MEIK_LOG_DIR` moves it, and `%LOCALAPPDATA%\MeikLabs\Transcriptor\logs`
+is used when the project folder is read-only). This matters because the desktop
+shortcut runs `pythonw.exe`, where `stderr` does not exist: without the file, a
+dead capture channel left no trace at all. Uncaught errors from the main thread
+and from worker threads are logged there too.
+
 WASAPI loopback only delivers audio while the captured output is rendering it. If
 the meeting moves to another output device, or the app stops playing it, the
 capture thread parks in its read call and the system track silently freezes while
@@ -166,6 +179,11 @@ WHISPER_ALLOW_CPU_FALLBACK=true
 WHISPER_ENABLE_DIARIZATION=true
 MEIK_LANGUAGE=es
 MEIK_SILENCE_AUTOSTOP_MINUTES=10
+MEIK_VOICE_PROMPT_MINUTES=2
+MEIK_LOOPBACK_STALL_SECONDS=15
+MEIK_MAX_RECORDING_HOURS=8
+MEIK_MIN_FREE_DISK_GB=2
+MEIK_CRITICAL_FREE_DISK_GB=0.5
 HF_HUB_DISABLE_SYMLINKS_WARNING=1
 # Required for diarization: accept the pyannote/speaker-diarization-3.1,
 # pyannote/segmentation-3.0, and pyannote/speaker-diarization-community-1

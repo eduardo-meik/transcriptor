@@ -35,6 +35,7 @@ from core.capture_quality import (
 )
 from core.capture_watch import CaptureDecision, CaptureSnapshot, CaptureWatch
 from core.config import AppConfig, capture_watch_config
+from core.logging_setup import configure_logging
 from core.summarizer import MeetingSummarizer, SummaryConfig
 from core.storage import free_disk_gb
 from core.transcriber import FasterWhisperTranscriber, TranscriptionConfig
@@ -1661,6 +1662,7 @@ class MeetingControlApp:
 def run_gui(config: AppConfig) -> int:
     """Create the desktop application and run its Tk event loop."""
 
+    configure_logging()
     _configure_windows_app_identity()
     root = tk.Tk()
     MeetingControlApp(root, config)

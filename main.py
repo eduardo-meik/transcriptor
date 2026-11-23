@@ -13,6 +13,7 @@ from datetime import datetime
 from core.audio_recorder import AudioDeviceSelection, AudioRecorderError, MeetingAudioRecorder
 from core.capture_quality import LOOPBACK_STALL_SECONDS, capture_warnings, loopback_stall_warning
 from core.config import load_config
+from core.logging_setup import configure_logging
 from core.summarizer import MeetingSummarizer, SummaryConfig, SummaryError
 from core.transcriber import FasterWhisperTranscriber, TranscriptionConfig, TranscriptionError
 
@@ -211,6 +212,7 @@ def _force_utf8_console() -> None:
 
 def main() -> int:
     _force_utf8_console()
+    log_path = configure_logging()
     args = parse_args()
     config = load_config()
 
@@ -227,6 +229,8 @@ def main() -> int:
         return 0
 
     output_dir = config.output_root / datetime.now().strftime("%Y%m%d_%H%M%S")
+    if log_path is not None:
+        print(f"Log: {log_path}")
 
     # The microphone defaults to the system input device rather than being paired
     # with the captured headset: on Bluetooth headsets the microphone (HFP) and

@@ -10,6 +10,100 @@ from core.config import DEFAULT_OPENROUTER_MODEL, AppConfig, load_config, _load_
 from core.summarizer import MeetingSummarizer, SummaryConfig, SummaryError
 
 
+class OpenRouterRetryTests(unittest.TestCase):
+    """A long report is dozens of calls; one transient blip must not lose it."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def provider():
+        from core.summarizer import _OpenRouterProvider
+
+        return _OpenRouterProvider(DEFAULT_OPENROUTER_MODEL)
+
+    @staticmethod
+    def response(status_code: int, content: str = "Resumen generado", headers=None):
+        response = mock.Mock(status_code=status_code, headers=headers or {})
+        response.text = f"status {status_code}"
+        response.json.return_value = {
+            "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+            "usage": {"completion_tokens": 10},
+        }
+        return response
+
+    def test_retries_a_rate_limited_request(self):
+        provider = self.provider()
+        with (
+            mock.patch(
+                "core.summarizer._SESSION.post",
+                side_effect=[self.response(429), self.response(200)],
+            ) as post,
+            mock.patch("core.summarizer.time.sleep") as sleep,
+        ):
+            summary = provider.summarize("Reunion breve.")
+
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once()
+        self.assertEqual(summary, "Resumen generado")
+
+    def test_retries_connection_errors(self):
+        provider = self.provider()
+        with (
+            mock.patch(
+                "core.summarizer._SESSION.post",
+                side_effect=[requests.ConnectionError("reset"), self.response(200)],
+            ) as post,
+            mock.patch("core.summarizer.time.sleep"),
+        ):
+            summary = provider.summarize("Reunion breve.")
+
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(summary, "Resumen generado")
+
+    def test_honours_retry_after(self):
+        provider = self.provider()
+        with (
+            mock.patch(
+                "core.summarizer._SESSION.post",
+                side_effect=[self.response(503, headers={"Retry-After": "7"}), self.response(200)],
+            ),
+            mock.patch("core.summarizer.time.sleep") as sleep,
+        ):
+            provider.summarize("Reunion breve.")
+
+        sleep.assert_called_once_with(7.0)
+
+    def test_gives_up_after_the_attempt_budget(self):
+        provider = self.provider()
+        with (
+            mock.patch(
+                "core.summarizer._SESSION.post", return_value=self.response(503)
+            ) as post,
+            mock.patch("core.summarizer.time.sleep"),
+            self.assertRaisesRegex(SummaryError, "after 4 attempts"),
+        ):
+            provider.summarize("Reunion breve.")
+
+        self.assertEqual(post.call_count, 4)
+
+    def test_client_errors_are_not_retried(self):
+        provider = self.provider()
+        with (
+            mock.patch(
+                "core.summarizer._SESSION.post", return_value=self.response(400)
+            ) as post,
+            mock.patch("core.summarizer.time.sleep") as sleep,
+            self.assertRaisesRegex(SummaryError, "400"),
+        ):
+            provider.summarize("Reunion breve.")
+
+        self.assertEqual(post.call_count, 1)
+        sleep.assert_not_called()
+
+
 class MeetingAssistantTests(unittest.TestCase):
     def test_lmstudio_summary_config_is_supported(self):
         config = SummaryConfig(
@@ -40,7 +134,7 @@ class MeetingAssistantTests(unittest.TestCase):
         response.json.return_value = {"choices": [{"message": {"content": "Resumen generado"}}]}
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-openrouter-key"}, clear=True),
-            mock.patch("core.summarizer.requests.post", return_value=response) as post,
+            mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
         ):
             summary = MeetingSummarizer(
                 SummaryConfig(provider="openrouter", openrouter_model="google/gemma-4-26b-a4b-it:free")
@@ -58,7 +152,7 @@ class MeetingAssistantTests(unittest.TestCase):
         response.json.return_value = {"choices": [{"message": {"content": "Resumen generado"}}]}
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-openrouter-key"}, clear=True),
-            mock.patch("core.summarizer.requests.post", return_value=response) as post,
+            mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
         ):
             MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Se acordó revisar el plan.")
 
@@ -73,7 +167,7 @@ class MeetingAssistantTests(unittest.TestCase):
         response = mock.Mock(status_code=401, text="Unauthorized")
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-openrouter-key"}, clear=True),
-            mock.patch("core.summarizer.requests.post", return_value=response),
+            mock.patch("core.summarizer._SESSION.post", return_value=response),
         ):
             with self.assertRaisesRegex(SummaryError, "OpenRouter request failed: 401"):
                 MeetingSummarizer(SummaryConfig(provider="openrouter")).build_meeting_analysis("Transcript")
@@ -83,7 +177,7 @@ class MeetingAssistantTests(unittest.TestCase):
         response.json.return_value = {"choices": [{"message": {"content": "Report"}}]}
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-            mock.patch("core.summarizer.requests.post", return_value=response) as post,
+            mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
         ):
             MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Transcript")
 
@@ -102,7 +196,7 @@ class MeetingAssistantTests(unittest.TestCase):
         report_response.json.return_value = {"choices": [{"message": {"content": "  Final report  "}}]}
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-            mock.patch("core.summarizer.requests.post", side_effect=[empty_response, report_response]) as post,
+            mock.patch("core.summarizer._SESSION.post", side_effect=[empty_response, report_response]) as post,
             self.assertLogs("core.summarizer", level="WARNING") as logs,
         ):
             report = MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Transcript")
@@ -124,7 +218,7 @@ class MeetingAssistantTests(unittest.TestCase):
         }
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-            mock.patch("core.summarizer.requests.post", return_value=response) as post,
+            mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
             self.assertLogs("core.summarizer", level="WARNING"),
             self.assertRaises(SummaryError) as error,
         ):
@@ -148,7 +242,7 @@ class MeetingAssistantTests(unittest.TestCase):
                 response.json.return_value = {"choices": [{"finish_reason": finish_reason, "message": message}]}
                 with (
                     mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-                    mock.patch("core.summarizer.requests.post", return_value=response) as post,
+                    mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
                     self.assertRaises(SummaryError) as error,
                 ):
                     MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Transcript")
@@ -171,7 +265,7 @@ class MeetingAssistantTests(unittest.TestCase):
                 response.json.return_value = body
                 with (
                     mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-                    mock.patch("core.summarizer.requests.post", return_value=response) as post,
+                    mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
                     self.assertRaisesRegex(SummaryError, "502.*Provider unavailable"),
                 ):
                     MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Transcript")
@@ -188,7 +282,7 @@ class MeetingAssistantTests(unittest.TestCase):
                 response.json.return_value = body
                 with (
                     mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-                    mock.patch("core.summarizer.requests.post", return_value=response),
+                    mock.patch("core.summarizer._SESSION.post", return_value=response),
                     self.assertRaisesRegex(SummaryError, "unexpected response"),
                 ):
                     MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Transcript")
@@ -198,12 +292,13 @@ class MeetingAssistantTests(unittest.TestCase):
             response = mock.Mock(status_code=200)
             response.json.side_effect = ValueError("Invalid JSON")
             with (
-                mock.patch("core.summarizer.requests.post", return_value=response),
+                mock.patch("core.summarizer._SESSION.post", return_value=response),
                 self.assertRaisesRegex(SummaryError, "unexpected response"),
             ):
                 MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Transcript")
             with (
-                mock.patch("core.summarizer.requests.post", side_effect=requests.Timeout("Timed out")),
+                mock.patch("core.summarizer._SESSION.post", side_effect=requests.Timeout("Timed out")),
+                mock.patch("core.summarizer.time.sleep"),
                 self.assertRaisesRegex(SummaryError, "OpenRouter request failed"),
             ):
                 MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Transcript")
@@ -220,7 +315,7 @@ class MeetingAssistantTests(unittest.TestCase):
                 summarizer = MeetingSummarizer(SummaryConfig(cleanup_pass=True))
                 with (
                     mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-                    mock.patch("core.summarizer.requests.post",
+                    mock.patch("core.summarizer._SESSION.post",
                                side_effect=[empty_response, report_response, report_response, report_response]) as post,
                     self.assertLogs("core.summarizer", level="WARNING"),
                 ):
@@ -243,7 +338,7 @@ class MeetingAssistantTests(unittest.TestCase):
                     "OPENROUTER_API_KEY": "test-key",
                     "WHISPER_GLOSSARY_PATH": str(glossary_path),
                 }, clear=True),
-                mock.patch("core.summarizer.requests.post", return_value=response) as post,
+                mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
             ):
                 summarizer = MeetingSummarizer(SummaryConfig(cleanup_pass=True))
                 summarizer.cleanup_transcript("Aquavim")
@@ -265,7 +360,7 @@ class MeetingAssistantTests(unittest.TestCase):
             mock.patch.dict(os.environ, {
                 "OPENROUTER_API_KEY": "test-key", "WHISPER_GLOSSARY": "OverrideProject",
             }, clear=True),
-            mock.patch("core.summarizer.requests.post", return_value=response) as post,
+            mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
         ):
             MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Transcript")
         self.assertIn("OverrideProject", post.call_args.kwargs["json"]["messages"][0]["content"])
@@ -289,7 +384,7 @@ class MeetingAssistantTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-            mock.patch("core.summarizer.requests.post", side_effect=[truncated, complete]) as post,
+            mock.patch("core.summarizer._SESSION.post", side_effect=[truncated, complete]) as post,
             self.assertLogs("core.summarizer", level="WARNING"),
         ):
             path = MeetingSummarizer(SummaryConfig()).summarize_to_file("Transcript", Path(directory))
@@ -308,7 +403,7 @@ class MeetingAssistantTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {
                     "OPENROUTER_API_KEY": "test-key", "WHISPER_GLOSSARY_PATH": str(glossary_path),
                 }, clear=True),
-                mock.patch("core.summarizer.requests.post", return_value=response) as post,
+                mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
             ):
                 self.assertEqual(_load_whisper_glossary(), "Aquabim.")
                 result = MeetingSummarizer(SummaryConfig()).build_meeting_analysis("Aquavim, AECS/AX Group.")
@@ -339,7 +434,7 @@ class MeetingAssistantTests(unittest.TestCase):
                     path.write_text("Original report", encoding="utf-8")
                 with (
                     mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-                    mock.patch("core.summarizer.requests.post", return_value=response) as post,
+                    mock.patch("core.summarizer._SESSION.post", return_value=response) as post,
                     self.assertLogs("core.summarizer", level="WARNING"),
                     self.assertRaisesRegex(SummaryError, "Incomplete output was not saved"),
                 ):
@@ -360,7 +455,7 @@ class MeetingAssistantTests(unittest.TestCase):
         }
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True),
-            mock.patch("core.summarizer.requests.post", side_effect=[truncated, complete, complete, complete]) as post,
+            mock.patch("core.summarizer._SESSION.post", side_effect=[truncated, complete, complete, complete]) as post,
             self.assertLogs("core.summarizer", level="WARNING"),
             tempfile.TemporaryDirectory() as directory,
         ):

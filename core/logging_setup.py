@@ -14,6 +14,7 @@ import sys
 import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Any
 
 LOG_FILE_NAME = "transcriptor.log"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -42,6 +43,27 @@ def log_directory() -> Path:
     return Path.home() / ".meiklabs" / "transcriptor" / "logs"
 
 
+class _ResilientRotatingFileHandler(RotatingFileHandler):
+    """Recreate the log folder and never let logging break the app.
+
+    The directory can disappear while the app runs (temp cleanup, a moved
+    project folder); a logging call must not raise in that case.
+    """
+
+    def _open(self) -> Any:
+        try:
+            Path(self.baseFilename).parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return super()._open()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            super().emit(record)
+        except (OSError, ValueError):  # pragma: no cover - disk/encoding failures
+            pass
+
+
 def configure_logging(level: int = logging.INFO) -> Path | None:
     """Attach a rotating file handler and log uncaught errors.
 
@@ -56,7 +78,7 @@ def configure_logging(level: int = logging.INFO) -> Path | None:
         directory.mkdir(parents=True, exist_ok=True)
         log_path = directory / LOG_FILE_NAME
         handlers.append(
-            RotatingFileHandler(
+            _ResilientRotatingFileHandler(
                 log_path,
                 maxBytes=MAX_LOG_BYTES,
                 backupCount=LOG_BACKUP_COUNT,

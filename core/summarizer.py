@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeGuard
@@ -15,6 +17,22 @@ from core.config import _load_whisper_glossary_data
 
 
 logger = logging.getLogger(__name__)
+
+OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
+
+# A long meeting needs dozens of sequential calls; one session keeps the TLS
+# connection alive between them.
+_SESSION = requests.Session()
+
+TRANSIENT_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504, 520, 522, 524})
+RETRY_ATTEMPTS = 4
+RETRY_BASE_DELAY_SECONDS = 2.0
+RETRY_MAX_DELAY_SECONDS = 30.0
+# The configured model advertises 16384 completion tokens; asking for more is a
+# 400 that would fail the length retry instead of producing the report.
+MAX_RETRY_OUTPUT_TOKENS = 16_384
 
 
 class SummaryError(RuntimeError):
@@ -190,7 +208,7 @@ class _OpenRouterProvider:
             "identificarse como sugerencias, no como tareas acordadas. Sé conciso y completa "
             "todas las secciones solicitadas."
         )
-        retry_budget = max(4096, max_tokens * 4)
+        retry_budget = min(max(4096, max_tokens * 4), MAX_RETRY_OUTPUT_TOKENS)
         for attempt in range(2):
             payload: dict[str, str | float | int | list[dict[str, str]] | dict[str, bool]] = {
                 "model": self.model,
@@ -204,15 +222,7 @@ class _OpenRouterProvider:
                 "reasoning": {"enabled": False},
             }
             try:
-                response = requests.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                    timeout=600,
-                )
+                response = self._post(payload)
             except requests.RequestException as exc:
                 raise SummaryError(f"OpenRouter request failed: {exc}") from exc
             if response.status_code >= 400:
@@ -280,6 +290,59 @@ class _OpenRouterProvider:
             raise SummaryError(f"OpenRouter returned an empty summary ({diagnostic}). {hint}")
 
         raise SummaryError("OpenRouter summary attempts exhausted.")
+
+    def _post(self, payload: dict[str, Any]) -> requests.Response:
+        """POST to OpenRouter, retrying transient upstream failures.
+
+        A meeting report is built from dozens of sequential calls; without this,
+        a single 429/5xx/network blip anywhere in the chain discarded the whole
+        report after minutes of work.
+        """
+
+        api_key = os.getenv("OPENROUTER_API_KEY")
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        last_error: str | None = None
+        for attempt in range(RETRY_ATTEMPTS):
+            try:
+                response = _SESSION.post(
+                    OPENROUTER_CHAT_URL, headers=headers, json=payload, timeout=600
+                )
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                delay = self._retry_delay(attempt, None)
+            else:
+                if response.status_code not in TRANSIENT_STATUS_CODES:
+                    return response
+                last_error = f"{response.status_code} - {response.text[:200]}"
+                delay = self._retry_delay(attempt, response)
+            if attempt + 1 == RETRY_ATTEMPTS:
+                break
+            logger.warning(
+                "OpenRouter transient failure (%s); retrying in %.1f s (attempt %d/%d)",
+                last_error,
+                delay,
+                attempt + 2,
+                RETRY_ATTEMPTS,
+            )
+            time.sleep(delay)
+        raise SummaryError(
+            f"OpenRouter request failed after {RETRY_ATTEMPTS} attempts: {last_error}"
+        )
+
+    @staticmethod
+    def _retry_delay(attempt: int, response: requests.Response | None) -> float:
+        """Honour Retry-After when present, otherwise back off exponentially."""
+
+        if response is not None:
+            retry_after = response.headers.get("Retry-After")
+            if retry_after:
+                try:
+                    return min(max(float(retry_after), 0.0), RETRY_MAX_DELAY_SECONDS)
+                except ValueError:
+                    pass
+        delay = RETRY_BASE_DELAY_SECONDS * (2**attempt)
+        jitter = random.uniform(0, RETRY_BASE_DELAY_SECONDS / 2)
+        return min(delay + jitter, RETRY_MAX_DELAY_SECONDS)
 
 
 class _AnthropicProvider:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,7 +24,14 @@ class LoggingSetupTests(unittest.TestCase):
         patcher = mock.patch.dict("os.environ", {"MEIK_LOG_DIR": self.temporary_dir.name})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # configure_logging replaces the root handlers; restore them or later
+        # tests would log into a temp file that no longer exists.
+        root = logging.getLogger()
+        previous_handlers = root.handlers[:]
+        previous_level = root.level
         self.addCleanup(logging.shutdown)
+        self.addCleanup(setattr, root, "level", previous_level)
+        self.addCleanup(root.handlers.__setitem__, slice(None), previous_handlers)
 
     def test_writes_messages_to_a_rotating_file(self):
         log_path = configure_logging()
@@ -57,6 +65,22 @@ class LoggingSetupTests(unittest.TestCase):
     def test_default_log_directory_is_the_project_logs_folder(self):
         with mock.patch.dict(os.environ, {"MEIK_LOG_DIR": ""}):
             self.assertEqual(log_directory(), PROJECT_ROOT / "logs")
+
+    def test_a_missing_log_folder_is_recreated_on_the_next_record(self):
+        log_path = configure_logging()
+        logging.getLogger("transcriptor.test").warning("first")
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+
+        for handler in logging.getLogger().handlers:
+            handler.close()
+        shutil.rmtree(Path(self.temporary_dir.name), ignore_errors=True)
+
+        logging.getLogger("transcriptor.test").warning("after the folder vanished")
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+
+        self.assertIn("after the folder vanished", log_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

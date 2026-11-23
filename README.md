@@ -207,6 +207,23 @@ changing `.env`.
 
 Recording and transcription work without an OpenRouter key. Only the optional summary and meeting analysis send transcript text to OpenRouter. To avoid external processing, uncheck the summary option in the desktop panel or pass `--no-summary` in CLI mode.
 
+Check the summary provider without sending any meeting content:
+
+```bash
+python check_summary.py            # key, budget, model, and one real call
+python check_summary.py --no-call  # skip the paid call
+```
+
+It reports the masked key, the remaining budget, whether the configured model is
+still in the OpenRouter catalogue (with its context and output limits), and the
+result of one tiny completion. Use it first when a summary fails.
+
+Transient provider failures (HTTP 408/425/429/5xx, timeouts and dropped
+connections) are retried up to four times with exponential backoff, honouring
+`Retry-After`. A long meeting is dozens of sequential calls, so without that
+retry a single blip anywhere in the chain discarded the whole report. Client
+errors (400/401/402/404) are never retried, because they will not fix themselves.
+
 OpenRouter requests disable optional model reasoning so the output budget is used
 for report text. Fragment extraction allows 1200 output tokens, final reports and
 analyses 4096, and optional cleanup 2048. If a provider returns

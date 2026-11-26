@@ -1,5 +1,5 @@
+import { existsSync, mkdtempSync } from 'node:fs'
 import { _electron as electron, expect, test } from '@playwright/test'
-import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -9,6 +9,8 @@ import { join, resolve } from 'node:path'
  * real venv for MEIK_PYTHON.
  */
 const exePath = resolve(__dirname, '..', 'dist', 'win-unpacked', 'Quique.exe')
+
+test.skip(!existsSync(exePath), 'el paquete no está construido: pnpm --dir desktop dist:dir')
 
 test('el paquete arranca y encuentra el motor en resources', async () => {
   const app = await electron.launch({

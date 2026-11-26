@@ -1,5 +1,11 @@
 # Plan: frontend Electron (Quique) para Transcriptor
 
+> **Estado: las diez fases están hechas.** La interfaz vive en `desktop/` como
+> Quique y el motor sigue siendo Python (`core/`, `meik_daemon.py`), hablando
+> `meik/1` por `stdin`/`stdout`. `meeting_gui.py` queda como referencia y
+> `main.py --legacy-gui`. Cada fase termina con sus tests, su documentación y su
+> commit.
+
 ## Objetivo
 
 Reemplazar (o acompañar) la ventana Tkinter de `meeting_gui.py` por una
@@ -792,25 +798,30 @@ Decisiones tomadas al implementarlo:
 
 ## Orden recomendado y esfuerzo
 
-| # | Fase | Días |
-|---|---|---|
-| 0 | Preparación (rama `quique`) | 0,5 |
-| 1 | Núcleo sin UI | 1,5–2 |
-| 2 | Daemon | 2 |
-| 3 | Esqueleto Electron | 1,5 |
-| 4 | Sistema de diseño | 1,5 |
-| 5 | Captura | 2 |
-| 6 | Reuniones | 2,5 |
-| 7 | Transcribir archivo | 1,5 |
-| 8 | Glosario y Ajustes | 1,5 |
-| 9 | Empaquetado | 2–3 |
-| 10 | CI y docs | 1 |
-| | **Total** | **~17,5–20 días** |
+| # | Fase | Días | Estado |
+|---|---|---|---|
+| 0 | Preparación (rama `quique`) | 0,5 | hecha |
+| 1 | Núcleo sin UI | 1,5–2 | hecha |
+| 2 | Daemon | 2 | hecha |
+| 3 | Esqueleto Electron | 1,5 | hecha |
+| 4 | Sistema de diseño | 1,5 | hecha |
+| 5 | Captura | 2 | hecha |
+| 6 | Reuniones | 2,5 | hecha |
+| 7 | Transcribir archivo | 1,5 | hecha |
+| 8 | Glosario y Ajustes | 1,5 | hecha |
+| 9 | Empaquetado | 2–3 | hecha |
+| 10 | CI y docs | 1 | hecha |
+| | **Total** | **~17,5–20 días** | |
 
 Las fases 1–2 no cambian nada visible y desbloquean todo lo demás; conviene
 cerrarlas y verificarlas antes de escribir la primera pantalla. La sección
 Transcribir (Fase 7) puede moverse antes de Reuniones si se quiere una victoria
 temprana: depende sólo de las fases 2, 3 y 4.
+
+Verificación final de la rama: **287 tests de Python** (`unittest`), `ruff` y
+`mypy` limpios; **114 tests de vitest** más 1 skip; **8 e2e de Playwright**,
+incluido el del paquete; `icons:check` coherente con el logo; instalador NSIS
+generado y ejecutado.
 
 ## Decisiones tomadas (2026-11-26)
 

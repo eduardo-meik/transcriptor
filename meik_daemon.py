@@ -34,6 +34,7 @@ import sounddevice as sd
 
 from core.audio_optimizer import AudioOptimizationReport
 from core.audio_recorder import AudioDeviceSelection, MeetingAudioRecorder, RecordingResult
+from core.capture_quality import SILENCE_PEAK, VERY_LOW_PEAK
 from core.capture_watch import CaptureDecision, CaptureSnapshot, CaptureWatch
 from core.config import (
     AppConfig,
@@ -935,6 +936,9 @@ class MeetingDaemon:
                     "minFreeDiskGb": config.min_free_disk_gb,
                     "criticalFreeDiskGb": config.critical_free_disk_gb,
                 },
+                # Same numbers the engine uses to decide that a channel is silent
+                # or merely quiet, so the meters never disagree with the warnings.
+                "levels": {"silencePeak": SILENCE_PEAK, "veryLowPeak": VERY_LOW_PEAK},
                 "logPath": str(self._log_path) if self._log_path else None,
                 "ffmpeg": shutil.which("ffmpeg") is not None,
             },

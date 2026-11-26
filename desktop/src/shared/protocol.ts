@@ -175,6 +175,8 @@ export interface SettingsPayload {
     minFreeDiskGb: number
     criticalFreeDiskGb: number
   }
+  /** Linear amplitudes that decide "silent" and "very quiet" in the meters. */
+  levels: { silencePeak: number; veryLowPeak: number }
   logPath: string | null
   ffmpeg: boolean
 }

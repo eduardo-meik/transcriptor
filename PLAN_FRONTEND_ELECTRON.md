@@ -110,17 +110,32 @@ superficie de Yogurt):
 | `--accent-soft` (selección, chips) | `#F1EAE6` | — | `#2E231C` | — |
 | `--danger` | `#B63C4D` (el de Yogurt) | 5.61:1 sobre blanco | `#F098A5` | 7.98:1 sobre `#1B1B1D` |
 
-Derivados de los activos:
+Derivados de los activos — **implementados** (`desktop/scripts/icons.mjs`, se
+regeneran con `pnpm --dir desktop icons`):
 
-1. `desktop/build/icon.ico` multirresolución (16/24/32/48/64/128/256) exportado
-   del SVG con fondo transparente, para la ventana, la barra de tareas y el
-   instalador NSIS.
-2. `desktop/resources/logo.svg` (copia del original) para la cabecera de la
-   barra lateral y la pantalla de onboarding.
-3. `desktop/resources/tray.ico` (16/32) si se añade bandeja en una fase
-   posterior.
-4. Glyph monocromo para el estado de grabación de `CompactRecording`: se dibuja
-   con `currentColor` a partir del contorno del SVG, no se incrusta el raster.
+1. `desktop/build/icon.svg` — identidad del icono: tile redondeado de 1024 con
+   la cabeza del tejón recortada del mismo dibujo. El recorte es sólo un cambio
+   de `viewBox` sobre los paths originales, y el arte se dibuja con un 25 % de
+   sobreescaneo para que los cortes rectos del encuadre caigan fuera de la
+   forma redondeada.
+2. `desktop/build/icon.ico` (16/24/32/48/64/128/256) con entradas DIB de alfa
+   recto hasta 64 px y entradas PNG para 128 y 256; `build/icon.png` (1024) y
+   `build/icons/*.png` (16 a 1024).
+3. `desktop/build/logo.svg` y `desktop/src/renderer/public/logo.svg` — la
+   ilustración completa sin tile, para la barra lateral, el onboarding y la
+   documentación.
+4. `desktop/src/renderer/public/favicon.png` (32 px).
+
+`pnpm --dir desktop icons:check` falla si un activo commiteado ya no coincide con
+el maestro, para que un cambio de logo sin re-exportar se detecte en CI.
+
+Pendiente para fases posteriores: `tray.ico` (16/32) si se añade bandeja, y un
+glyph monocromo para el estado de grabación de `CompactRecording` — se derivará
+del contorno del SVG, no de un raster.
+
+`productName: Quique`, mientras `appId` y `AppUserModelID` se mantienen en
+`com.meiklabs.transcriptor` / `MeikLabs.Transcriptor` para que la app siga
+agrupada en la barra de tareas junto a las instalaciones existentes.
 
 `productName: Quique`, mientras `appId` y `AppUserModelID` se mantienen en
 `com.meiklabs.transcriptor` / `MeikLabs.Transcriptor` para que la app siga
@@ -205,8 +220,9 @@ desktop/
   tsconfig.json
   playwright.config.ts
   vitest.config.ts
-  build/            # icon.ico multirresolución (desde quique-logo.svg), recursos de instalador
-  resources/        # quique-logo.svg, logo.svg de la barra lateral, iconos de ventana/bandeja
+  scripts/icons.mjs  # genera build/** y src/renderer/public/{favicon.png,logo.svg}
+  build/            # icon.svg, icon.png, icon.ico, icons/*.png (generado), recursos de instalador
+  resources/        # iconos de ventana/bandeja cuando se añadan
   src/
     main/
       index.ts           # ciclo de vida, instancia única, arranque del backend
@@ -302,7 +318,7 @@ Reglas de implementación:
 
 ## Fases de trabajo
 
-### Fase 0 — Preparación (0,5 día)
+### Fase 0 — Preparación (0,5 día) — **hecha**
 
 1. Ramas: `graba` renombrada a `legacy` (queda como línea de la GUI Tkinter) y
    `quique` creada desde ella para todo el trabajo del frontend. La rama remota
@@ -310,9 +326,10 @@ Reglas de implementación:
 2. Registrar línea base: `python -m unittest discover -s tests` (85 OK),
    `ruff`, `mypy`.
 3. Añadir a `.gitignore`: `desktop/node_modules/`, `desktop/out/`,
-   `desktop/dist/`, `desktop/test-results/`.
-4. Mover `quique-logo.svg` y `quique-logo.jpg` a `desktop/resources/` (el SVG es
-   el original de marca; el JPG sólo se usa en documentación).
+   `desktop/dist/`, `desktop/test-results/`, con la excepción
+   `!desktop/build/**` para que las reglas de empaquetado no oculten los iconos.
+4. Activos de marca generados desde `quique-logo.svg` con
+   `desktop/scripts/icons.mjs` (ver "Identidad visual: Quique").
 
 ### Fase 1 — Extracción del núcleo sin UI (1,5–2 días)
 

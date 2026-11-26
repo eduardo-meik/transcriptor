@@ -40,6 +40,7 @@ No incluye (explícito):
 | Pieza | Archivo | Rol |
 |---|---|---|
 | Entry point | `main.py` | CLI + `--gui` → `run_gui(config)` |
+| Puente sin UI | `meik_daemon.py` | Protocolo JSON-lines por stdio para el frontend Electron; `--fake` y `--selftest` |
 | UI Tkinter | `meeting_gui.py` (2 100 líneas) | 3 pestañas, medidores, popup, biblioteca, glosario |
 | Captura | `core/audio_recorder.py` | `levels()`, `elapsed_seconds()`, `session_peaks()`, `silence_seconds()`, `system_stalled_seconds()`, `start()`, `stop()` |
 | Watchdog | `core/capture_watch.py` | silencio, voz, disco, tope de duración |
@@ -257,65 +258,77 @@ desktop/
   e2e/                   # playwright con MEIK_FAKE=1
 ```
 
-## Protocolo `meik/1`
+## Protocolo `meik/1` — **implementado**
 
-Un objeto JSON por línea, UTF-8, sin `\n` embebidos. `stdout` **sólo** lleva
-protocolo; logs y trazas van a `stderr` y al archivo de `configure_logging()`.
+Un objeto JSON por línea, UTF-8. `stdout` **sólo** lleva protocolo; logs y
+trazas van a `stderr` y al archivo de `configure_logging()`. Un consumidor puede
+exigir que cada línea de `stdout` parsee como JSON, y así lo comprueba
+`tests/test_meik_daemon.py`.
 
-Comandos (renderer → main → daemon):
+Comandos (`{"cmd": "...", "payload": {...}}`):
 
 | comando | payload | respuesta |
 |---|---|---|
-| `hello` | `{"protocol":1}` | evento `ready` |
-| `state.get` | — | evento `state` |
+| `hello` | — | evento `ready` |
+| `state.get` | — | evento `state` con el último título y detalle |
 | `devices.list` | — | evento `devices` |
-| `capture.start` | `{"loopbackIndex":14,"loopbackName":"AirPods","micIndex":7,"options":{"summary":true,"cleanup":true,"silenceStop":true,"voicePrompt":true}}` | evento `capture.started` |
-| `capture.stop` | — | `capture.saved` → `processing`… → `meeting.complete` |
-| `capture.voiceAnswer` | `{"continue":true}` | — |
+| `capture.start` | `{"loopbackIndex":14,"loopbackName":"AirPods","micIndex":7,"options":{"summary":true,"cleanup":true,"silenceStop":true,"voicePrompt":true}}` | `capture.started` |
+| `capture.stop` | — | `capture.saved` → `state`… → `meeting.complete` |
+| `capture.voiceAnswer` | `{"continue":true}` | — (o `failed` si se detiene sin captura) |
 | `meetings.list` | — | evento `meetings` |
 | `meetings.read` | `{"dir":"20261126_091017","kind":"transcript\|improved\|report\|analysis"}` | evento `document` |
 | `meetings.rename` | `{"dir":"…","title":"…"}` | evento `meetings` |
 | `meetings.transcribe` | `{"dir":"…"}` | `transcribe.complete` / `failed` |
 | `meetings.optimize` | `{"dir":"…"}` | `optimize.complete` / `failed` |
-| `meetings.search` | `{"query":"…"}` | evento `search` (título + texto de transcripciones) |
+| `meetings.search` | `{"query":"…"}` | evento `search` |
 | `glossary.list` | — | evento `glossary` |
-| `glossary.save` | `{"entries":[{"term":"OKR","replacement":"…"}]}` | evento `glossary` |
-| `files.transcribe` | `{"path":"C:/…/video.mp4","model":"large-v3","format":"srt","outputDir":"…","language":"es"}` | `files.progress` → `files.complete` |
+| `glossary.save` | `{"entries":[{"term":"OKR","variants":["okr","o ke r"]}]}` | evento `glossary` |
 | `settings.get` | — | evento `settings` |
 | `app.quit` | — | cierre ordenado |
+| `files.transcribe` | `{"path":"C:/…/video.mp4","format":"srt","outputDir":"…"}` | **pendiente: Fase 7** |
 
-Eventos (daemon → main → renderer):
+Eventos (`{"event": "...", "payload": {...}}`):
 
 | evento | payload |
 |---|---|
-| `ready` | `{"protocol":1,"appVersion":"…","python":"3.13.14","capabilities":{"loopback":"wasapi","diarization":true,"cleanup":true}}` |
-| `state` | `{"state":"idle\|starting\|recording\|stopping\|processing\|complete\|error","title":"…","detail":"…"}` |
-| `devices` | `{"loopback":[{index,name,label}],"microphones":[…],"selected":{"loopbackIndex":…,"micIndex":…}}` |
-| `capture.started` | `{"systemName":"AirPods","outputDir":"outputs/20261126_091017"}` |
-| `capture.levels` | `{"elapsed":312.4,"system":0.031,"microphone":0.004}` — 4 Hz |
-| `capture.notices` | `{"silenceSeconds":…,"stalledSeconds":…,"voiceSilenceSeconds":…,"freeDiskGb":…,"warning":"…"}` |
+| `ready` | `{"protocol":1,"appVersion":"0.1.0","python":"3.13.14","outputRoot":"…","capabilities":{"loopback":"wasapi-loopback","diarization":true,"cleanup":true,"fake":false}}` |
+| `state` | `{"state":"idle\|starting\|recording\|stopping\|processing\|complete\|error","phase":"saving\|transcribing\|summarizing\|optimizing\|null","title":"…","detail":"…"}` |
+| `devices` | `{"loopback":[{"index":14,"name":"AirPods","isDefault":true}],"microphones":[{"index":7,"name":"Mic","isDefault":false}],"errors":[]}` |
+| `capture.started` | `{"systemName":"AirPods","outputDir":"…"}` |
+| `capture.levels` | `{"elapsed":312.4,"system":0.031,"microphone":0.004,"peaks":{…},"silenceSeconds":…,"stalledSeconds":…,"voiceSilenceSeconds":…,"freeDiskGb":…}` — 4 Hz |
+| `capture.notices` | `{"notice":"…\|null","popup":"●  SIN AUDIO · 00:03:12\|null"}` — sólo al cambiar |
 | `capture.saved` | `{"audioPath":"…","warnings":["…"]}` |
-| `processing` | `{"phase":"transcribing\|summarizing\|optimizing","title":"TRANSCRIBIENDO","detail":"…"}` |
 | `progress` | `{"processedSeconds":…,"totalSeconds":…}` |
-| `meeting.complete` | `{"outputDir":"…","transcript":"…","report":"…","analysis":"…","optimization":{"converted":[],"warnings":[]}}` |
-| `failed` | `{"message":"…","optimization":{…}}` |
+| `voice.prompt` | `{"silenceSeconds":…}` |
+| `voice.dismiss` | `{}` |
+| `meeting.complete` | `{"outputDir":"…","transcript":"…","report":"…\|null","analysis":"…\|null","optimization":{"converted":[],"warnings":[]},"autoStopNotice":"…\|null"}` |
+| `failed` | `{"message":"…"}` y, si venía del pipeline, `"optimization":{…}` |
 | `optimize.complete` | `{"outputDir":"…","optimization":{…}}` |
 | `transcribe.complete` | `{"outputDir":"…","transcript":"…"}` |
-| `files.progress` | `{"processedSeconds":…,"totalSeconds":…,"stage":"extracting\|transcribing"}` |
-| `files.complete` | `{"output":"C:/…/video.txt","format":"srt","text":"…preview…"}` |
-| `voice.prompt` | `{"silenceSeconds":…}` |
-| `meetings` / `glossary` / `document` / `settings` / `search` | ver comandos |
+| `meetings` | `{"outputRoot":"…","meetings":[{"dir","title","date","durationSeconds","hasTranscript","hasReport","hasImproved","audio","tracks":[…]}]}` |
+| `document` | `{"dir":"…","kind":"report","path":"…","text":"…"}` |
+| `search` | `{"query":"…","results":[{"dir","title","date","snippet"}]}` |
+| `glossary` | `{"path":"…","entries":[{"term":"OKR","variants":["okr"]}]}` |
+| `settings` | `{"outputRoot","language","whisperModel","device","computeType","diarization","provider","anthropicModel","googleModel","openrouterModel","cleanupSupported","thresholds":{…},"logPath","ffmpeg":true}` |
 
-Reglas de implementación:
+Decisiones tomadas al implementarlo:
 
-- Estado de la sesión idéntico al de Tkinter (`idle`, `starting`, `recording`,
-  `stopping`, `processing`, `complete`, `error`) con las mismas guardas:
-  no se puede iniciar dos veces, no se puede optimizar durante captura o
-  procesamiento, los combos de dispositivo se bloquean al grabar.
-- El hilo de UI/emisor no bloquea: los workers son `threading.Thread` y emiten
-  eventos serializados a una cola que un hilo escritor drena.
-- `meik_daemon.py --fake`: emite niveles sintéticos, completa en segundos y no
-  abre dispositivos. Habilita desarrollo de UI y e2e sin GPU ni micrófono.
+- **Sin evento `processing`**: el plan lo separaba de `state`, pero duplicaba la
+  fuente de verdad. `state` lleva `phase` y es cuanto necesita la pantalla de
+  Captura.
+- **`devices` sin `label`**: se emiten `index`, `name` e `isDefault` y el
+  frontend formatea. Un formato compartido en dos lenguajes se desincroniza.
+- **`capture.levels` lleva los contadores** (silencio, estancamiento, voz, disco)
+  además de los niveles, para que un contador en vivo no necesite otro evento.
+- **`capture.notices` sólo al cambiar**, porque el texto es para humanos.
+- **El glosario usa `variants`**, que es lo que guarda `core/config.py`; el plan
+  decía `replacement` y no existía.
+- **Comandos por hilo**: `hello`, `state.get`, `devices.list`, `meetings.*` de
+  lectura, `glossary.*`, `settings.get` y `app.quit` se responden en el hilo
+  lector; `capture.start`, `capture.stop`, `meetings.transcribe` y
+  `meetings.optimize` en un hilo trabajador.
+- **`meeting_path()` rechaza nombres fuera de la raíz de salida**, incluidos
+  `..`, rutas con separador y nombres inexistentes.
 
 ## Fases de trabajo
 
@@ -361,22 +374,34 @@ Reglas de implementación:
    `core.meetings`; se actualizó **sólo el destino del parche**
    (`tests/test_meeting_gui.py`), sin cambiar lo que verifica.
 
-### Fase 2 — Daemon `meik_daemon.py` (2 días)
+### Fase 2 — Daemon `meik_daemon.py` — **hecha**
 
-1. Bucle de lectura de `stdin` (línea a línea), despacho de comandos a un
-   `MeetingDaemon` que envuelve `MeetingAudioRecorder`, `MeetingSession`,
-   `CaptureWatch`/`CaptureSnapshot` y el glosario.
-2. Emisor `stdout` con lock; `_force_utf8_console()` obligatorio;
-   `logging` a `stderr` y archivo.
-3. Hilo de estado en vivo a 4 Hz (`capture.levels`, `capture.notices`) y
-   hilo de progreso de transcripción vía `transcriber.on_progress`.
-4. Pregunta de voz (`voice.prompt`) y auto-stop: reutilizar `CaptureWatch` y
-   `_apply_capture_decision` sin Tk (devolviendo eventos en vez de abrir
-   diálogos).
-5. `--fake` y `--selftest` (arranca, lista dispositivos, emite `ready`, sale).
-6. Tests nuevos: framing, comandos desconocidos, guardas de estado, `--fake`
-   completo, `stdout` sin ruido (assert de que toda línea parsea como JSON).
-7. Verificación manual: `echo '{"cmd":"hello"}' | python meik_daemon.py`.
+1. `MeetingDaemon` envuelve `MeetingAudioRecorder`, `MeetingSession`,
+   `CaptureWatch`/`CaptureSnapshot`, la biblioteca y el glosario; el lector de
+   `stdin` responde en el acto lo que no bloquea y manda a un hilo trabajador
+   `capture.start`, `capture.stop`, `meetings.transcribe` y
+   `meetings.optimize`.
+2. `Emitter` serializa los frames con lock; `_force_utf8_console()` y
+   `configure_logging()` dejan `stdout` sólo para el protocolo. Verificado
+   separando los dos flujos.
+3. Hilo en vivo a 4 Hz que publica `capture.levels` (niveles, picos, silencio,
+   estancamiento, voz y disco) y evalúa el `CaptureWatch`.
+4. La decisión del watch se traduce en eventos: `capture.notices` al cambiar el
+   texto, `voice.prompt`/`voice.dismiss` y auto-stop reutilizando `begin_stop()`
+   con el motivo en `meeting.complete.autoStopNotice`.
+5. `--fake` sustituye dispositivos, transcripción, resumen y optimización por
+   dobles sintéticos; `--selftest` emite `ready` + `devices` y sale.
+6. **11 tests nuevos** en `tests/test_meik_daemon.py`: framing, comandos
+   desconocidos y sin `cmd`, guardas de estado, traversal de `meeting_path`,
+   una reunión fake completa por eventos, y un subproceso que exige que cada
+   línea de `stdout` sea JSON.
+7. Verificación: además de los tests, una reunión fake conducida por tubería
+   real (`hello` → `devices.list` → `capture.start` → `capture.stop` →
+   `meetings.list/read/rename/search` → `settings.get` → `glossary.list` →
+   `app.quit`), con salida 0 y `stdout` limpio.
+8. El test de traversal encontró un fallo real (`Path("..").name` es `".."`, así
+   que el nombre pasaba la validación); `meeting_path()` ahora rechaza `"."` y
+   `".."` explícitamente.
 
 ### Fase 3 — Esqueleto Electron (1,5 días)
 

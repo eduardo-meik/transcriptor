@@ -409,9 +409,30 @@ python -m unittest discover -s tests -v
 ```
 
 `core/summarizer.py` is excluded from mypy while its provider clients are typed;
-`core`, `main.py` and `meeting_gui.py` are checked. The recording policy lives in
-`core/capture_watch.py` (pure Python, no Tk), so the timing rules are covered
-without a window or an audio device.
+`core`, `main.py`, `meeting_gui.py` and `meik_daemon.py` are checked. The
+recording policy lives in `core/capture_watch.py` (pure Python, no Tk), so the
+timing rules are covered without a window or an audio device.
+
+### Engine protocol
+
+`meik_daemon.py` is the meeting engine without a window: the upcoming Electron
+front end spawns it and talks JSON-lines over stdio, one object per line.
+
+```bash
+python meik_daemon.py --selftest   # emits ready + devices and exits
+python meik_daemon.py --fake       # synthetic audio, transcription and summary
+echo '{"cmd":"hello"}' | python meik_daemon.py --fake
+```
+
+Commands arrive as `{"cmd": "...", "payload": {...}}` and events leave as
+`{"event": "...", "payload": {...}}`. `stdout` carries protocol frames only;
+logs go to `stderr` and `logs/transcriptor.log`. `--fake` needs no GPU, no
+microphone and no API key, which is what the front end is developed against.
+
+Every slow command (`capture.start`, `capture.stop`, `meetings.transcribe`,
+`meetings.optimize`) runs on a worker thread, so `state.get` still answers while
+a meeting is being processed. The full command and event table is in
+[PLAN_FRONTEND_ELECTRON.md](PLAN_FRONTEND_ELECTRON.md).
 
 > Privacy note: transcription is local. Summarization sends transcript text to the configured external provider (OpenRouter by default); use `--no-summary` for fully local processing.
 

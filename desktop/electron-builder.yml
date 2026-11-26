@@ -1,0 +1,48 @@
+appId: com.meiklabs.transcriptor
+productName: Quique
+copyright: © 2026 Meik Labs
+
+directories:
+  output: dist
+  buildResources: build
+
+# Everything the window needs is inside `out/`; the Python engine ships as
+# resources, outside the asar, because it is spawned as a separate process.
+files:
+  - out/**
+  - package.json
+  - build/icon.ico
+  - '!**/*.map'
+
+extraResources:
+  - from: ../core
+    to: core
+    filter:
+      - '**/*.py'
+  - from: ../meik_daemon.py
+    to: meik_daemon.py
+  - from: ../whisper_glossary.txt
+    to: whisper_glossary.txt
+  - from: ../requirements.txt
+    to: requirements.txt
+  - from: ../.env.example
+    to: .env.example
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  # No certificate in this project: electron-builder applies the icon and the
+  # version metadata to the executable and skips signing on its own.
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Quique
+  uninstallDisplayName: Quique — asistente de reuniones
+  artifactName: Quique-${version}-setup.${ext}

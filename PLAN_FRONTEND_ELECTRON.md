@@ -679,27 +679,36 @@ Decisiones tomadas al implementarlo:
    de la interfaz se editan con la herramienta de edición o con Python en UTF-8,
    nunca con `Set-Content`.
 
-### Fase 9 — Empaquetado (2–3 días)
+### Fase 9 — Empaquetado — **hecha**
 
-1. `electron-builder.yml` para Windows: NSIS x64, `productName: Quique`,
-   `appId: com.meiklabs.transcriptor`, `icon: build/icon.ico`, atajos,
-   `output: dist`.
-2. `extraResources`: el árbol Python mínimo (`core/`, `meik_daemon.py`,
-   `whisper_glossary.txt`, `.env.example`).
-3. Empaquetado de Python — **decidido: v1 con venv local**:
-   - **v1 (alcance actual)**: el instalador trae Electron y el código Python,
-     pero requiere un venv con `requirements*.txt` en una ruta configurable
-     (`MEIK_PYTHON`). Onboarding lo explica con el comando exacto y valida que
-     `faster-whisper`, `torch` y `sounddevice` importen. Evita un instalador
-     de 4 GB.
-   - **v2 (fuera de alcance, sólo anotada)**: `PyInstaller --onedir` del daemon
-     (torch + faster-whisper + FFmpeg con `libmp3lame`) como
-     `extraResources/bin/meik-daemon.exe`. Se medirá tamaño y tiempo de
-     arranque antes de comprometerse.
-4. FFmpeg: mantener la dependencia externa documentada (`libmp3lame` en PATH)
-   y detectarla en Ajustes, igual que hoy.
-5. Verificación: instalación en carpeta limpia, primer arranque, grabación
-   corta, informe y MP3.
+1. `desktop/electron-builder.yml`: NSIS x64 sin asistente de un clic, con elección
+   de carpeta, accesos en escritorio y menú de inicio, `productName: Quique`,
+   `appId: com.meiklabs.transcriptor`, `icon: build/icon.ico` y salida en `dist/`.
+   Sin certificado: electron-builder aplica icono y metadatos al `.exe` y omite
+   la firma por su cuenta, así que Windows avisará una vez al instalar.
+2. `files` mete `out/**`, el `package.json` y el icono dentro del asar;
+   `extraResources` copia el motor **fuera** del asar, porque se lanza como otro
+   proceso: `core/**/*.py`, `meik_daemon.py`, `whisper_glossary.txt`,
+   `requirements.txt` y `.env.example`. `projectRoot()` ya devolvía
+   `process.resourcesPath` cuando la app está empaquetada, así que el motor
+   encontró su código sin cambios.
+3. `pnpm dist` (instalador) y `pnpm dist:dir` (carpeta sin instalador).
+4. Python — **v1 con venv local**, como estaba decidido: el instalador no lleva
+   torch. El motor usa el intérprete de `MEIK_PYTHON` o el venv del proyecto, y
+   cuando no hay ninguno la ventana muestra el onboarding con los comandos
+   exactos. `load_config()` ahora lee también `PROJECT_ROOT/.env`, así un
+   paquete puede llevar su configuración al lado del código.
+5. FFmpeg sigue siendo externo (`libmp3lame` en `PATH`); Ajustes lo detecta y
+   avisa, y el `ready` del motor lo reporta.
+6. Verificación: `electron-builder --win --dir` produce
+   `dist/win-unpacked/Quique.exe` con `resources/{core,meik_daemon.py,…}`, y un
+   e2e nuevo (`e2e/packaged.spec.ts`) **lanza ese ejecutable empaquetado** con
+   `MEIK_PYTHON` apuntando al venv del proyecto: la ventana abre, el motor
+   arranca leyendo `resources/` y el título es «Quique». El instalador
+   `dist/Quique-0.1.0-setup.exe` se genera (117 MB, casi todo Electron).
+7. Decisión anotada para v2: `PyInstaller --onedir` del daemon como
+   `extraResources/bin/meik-daemon.exe`. No se hizo: hay que medir tamaño y
+   arranque antes de comprometerse, y hoy el venv local cubre el caso real.
 
 ### Fase 10 — CI, documentación y retiro de Tk (1 día)
 

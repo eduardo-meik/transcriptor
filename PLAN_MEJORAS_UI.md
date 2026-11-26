@@ -20,8 +20,11 @@ captura ni perder reuniones si falla la conversión.
   transcripción ni informes y bloquea captura, actualización de dispositivos y
   cierre mientras trabaja. No se habilita durante captura o procesamiento.
 - Instalación definida: FFmpeg externo con `libmp3lame` en `PATH`; instrucciones
-  de instalación y verificación en [README.md](README.md). No se distribuye un
-  ejecutable autónomo ni un instalador.
+  de instalación y verificación en [README.md](README.md). La ventana de Tkinter
+  sigue siendo el código fuente + entorno virtual; la interfaz de escritorio
+  (Quique) **sí** se empaqueta como instalador NSIS x64 con el motor de Python en
+  `resources/`, que a su vez usa un entorno virtual indicado con `MEIK_PYTHON`.
+  Ver [PLAN_FRONTEND_ELECTRON.md](PLAN_FRONTEND_ELECTRON.md), fase 9.
 
 ## Verificación de cierre (2026-10-16)
 

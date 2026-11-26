@@ -71,19 +71,29 @@ still works.
 
 ```bash
 pnpm --dir desktop install
-pnpm --dir desktop dev     # dev server plus Electron
-pnpm --dir desktop build   # out/main, out/preload, out/renderer
-pnpm --dir desktop test    # vitest: framing, interpreter lookup, protocol, tokens, levels, meetings
-pnpm --dir desktop e2e     # Playwright against the fake engine
+pnpm --dir desktop dev        # dev server plus Electron
+pnpm --dir desktop build      # out/main, out/preload, out/renderer
+pnpm --dir desktop test       # vitest: framing, interpreter lookup, protocol, tokens, levels, meetings
+pnpm --dir desktop e2e        # Playwright against the fake engine
+pnpm --dir desktop dist       # NSIS installer in desktop/dist
+pnpm --dir desktop dist:dir   # unpacked folder, no installer
 ```
 
-Electron spawns `meik_daemon.py` itself. `MEIK_PYTHON` points at a different
+The installer ships Electron and the Python engine — but not torch. The app runs
+`meik_daemon.py` with the interpreter you point it at with `MEIK_PYTHON`, or with
+the `.venv` inside the project:
+
+```bash
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+If the engine cannot start, the window says exactly that, with copy buttons, the
+project and log paths, and a retry. `MEIK_PYTHON` points at a different
 interpreter, `MEIK_ROOT` at another project root, and `MEIK_FAKE=1` runs the
 whole app against synthetic audio and transcripts. `MEIK_PAGE=dev` opens the
 component page directly, which is where the design system can be checked in both
-themes; `?dev=1` does the same from a reload. If the engine cannot start, the
-window shows the exact command it tried, the way to create the environment and
-the path of the log.
+themes; `?dev=1` does the same from a reload.
 
 While a meeting records, minimising the window brings up a 320×116 pill in the
 bottom-right corner of the work area: elapsed time, one bar per channel and a

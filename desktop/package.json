@@ -15,7 +15,9 @@
     "test": "vitest run",
     "e2e": "electron-vite build && playwright test",
     "icons": "node scripts/icons.mjs",
-    "icons:check": "node scripts/icons.mjs --check"
+    "icons:check": "node scripts/icons.mjs --check",
+    "dist": "electron-vite build && electron-builder --win",
+    "dist:dir": "electron-vite build && electron-builder --win --dir"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

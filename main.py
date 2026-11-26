@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import subprocess
 import sys
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 
 from core.audio_recorder import AudioDeviceSelection, AudioRecorderError, MeetingAudioRecorder
 from core.capture_quality import (
@@ -226,8 +228,46 @@ def parse_args() -> argparse.Namespace:
             "Defaults to MEIK_SILENCE_AUTOSTOP_MINUTES, or 10 minutes."
         ),
     )
-    parser.add_argument("--gui", action="store_true", help="Open the desktop meeting-control window.")
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Abre la interfaz de escritorio (Quique, Electron).",
+    )
+    parser.add_argument(
+        "--legacy-gui",
+        action="store_true",
+        help="Abre la ventana de Tkinter, que se conserva como referencia.",
+    )
     return parser.parse_args()
+
+
+def launch_desktop_app() -> int:
+    """Open the Electron window, or explain how to build it.
+
+    The desktop app owns its own single-instance lock, so this runs before the
+    Python one: asking for the window when it is already open should focus it,
+    not fail.
+    """
+
+    desktop = Path(__file__).resolve().parent / "desktop"
+    candidates: list[tuple[Path, list[str]]] = [
+        (desktop / "dist" / "win-unpacked" / "Quique.exe", []),
+        (desktop / "dist" / "mac" / "Quique.app" / "Contents" / "MacOS" / "Quique", []),
+        (desktop / "node_modules" / "electron" / "dist" / "electron.exe", [str(desktop)]),
+        (desktop / "node_modules" / "electron" / "dist" / "electron", [str(desktop)]),
+    ]
+    for executable, extra in candidates:
+        if executable.is_file():
+            subprocess.Popen([str(executable), *extra], cwd=str(desktop))
+            return 0
+
+    print("La interfaz de escritorio no esta construida todavia.")
+    print("")
+    print("  pnpm --dir desktop install")
+    print("  pnpm --dir desktop build")
+    print("")
+    print("Para abrir la ventana de Tkinter mientras tanto: python main.py --legacy-gui")
+    return 1
 
 
 def _force_utf8_console() -> None:
@@ -245,6 +285,9 @@ def main() -> int:
     log_path = configure_logging()
     args = parse_args()
     config = load_config()
+
+    if args.gui:
+        return launch_desktop_app()
 
     if args.list_devices:
         from core.wasapi_loopback import format_loopback_devices, list_loopback_devices, pyaudiowpatch_available
@@ -266,7 +309,7 @@ def main() -> int:
             "Ya hay otra instancia del asistente abierta. Cierra esa ventana antes de "
             "grabar: dos instancias se pelean por el mismo dispositivo de audio."
         )
-        if args.gui:
+        if args.legacy_gui:
             from meeting_gui import show_startup_error
 
             show_startup_error(message)
@@ -304,7 +347,7 @@ def main() -> int:
             print(f"Error: {exc}")
             return 1
 
-    if args.gui:
+    if args.legacy_gui:
         from meeting_gui import run_gui
 
         return run_gui(config)

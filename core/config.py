@@ -202,6 +202,10 @@ class AppConfig:
 def load_config() -> AppConfig:
     """Load configuration from `.env` and process environment variables."""
 
+    # The project's own `.env` first, so a packaged copy can carry its defaults
+    # next to the code; then the current directory, which is what the CLI and a
+    # development run expect.
+    load_dotenv(PROJECT_ROOT / ".env")
     load_dotenv()
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     prompt = resolve_initial_prompt()

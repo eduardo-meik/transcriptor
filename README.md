@@ -100,7 +100,7 @@ themes; `?dev=1` does the same from a reload.
 | Platform | Command | Output |
 |---|---|---|
 | Windows | `pnpm --dir desktop dist:win` | `desktop/dist/Quique-0.1.0-setup.exe` (NSIS x64) |
-| macOS | `pnpm --dir desktop dist:mac` | `desktop/dist/Quique-0.1.0-{arm64,x64}.dmg` and `.zip` |
+| macOS | `pnpm --dir desktop dist:mac` | `Quique-0.1.0-arm64.dmg`, `Quique-0.1.0-x64.dmg` and the two `.zip` equivalents |
 | Either | `pnpm --dir desktop dist` | The same, for the host platform |
 
 The macOS targets can only be built **on macOS** — electron-builder refuses the

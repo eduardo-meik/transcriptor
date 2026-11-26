@@ -19,6 +19,9 @@ extraResources:
     to: core
     filter:
       - '**/*.py'
+      # A stray __pycache__ from the local run is not part of the distribution.
+      - '!**/__pycache__/**'
+      - '!**/*.pyc'
   - from: ../meik_daemon.py
     to: meik_daemon.py
   - from: ../whisper_glossary.txt

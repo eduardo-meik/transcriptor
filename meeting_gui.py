@@ -11,7 +11,7 @@ import re
 import threading
 import time
 import tkinter as tk
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
@@ -37,9 +37,17 @@ from core.capture_quality import (
     loopback_stall_warning,
 )
 from core.capture_watch import CaptureDecision, CaptureSnapshot, CaptureWatch
-from core.config import AppConfig, capture_watch_config
+from core.config import (
+    AppConfig,
+    GlossaryEntry,
+    capture_watch_config,
+    glossary_path,
+    read_glossary_entries,
+    resolve_initial_prompt,
+    save_glossary_entries,
+)
 from core.logging_setup import configure_logging
-from core.summarizer import MeetingSummarizer, SummaryConfig
+from core.summarizer import CLEANED_TRANSCRIPT_FILENAME, MeetingSummarizer, SummaryConfig
 from core.storage import free_disk_gb
 from core.transcriber import FasterWhisperTranscriber, TranscriptionConfig
 
@@ -120,6 +128,7 @@ class MeetingEntry:
     duration_seconds: float | None
     transcript_path: Path
     summary_path: Path | None
+    improved_path: Path | None = None
 
 
 MEETING_TITLE_FILENAME = "meeting_title.txt"
@@ -219,6 +228,7 @@ def list_meetings(output_root: Path) -> list[MeetingEntry]:
                 logger.warning("Could not read meeting audio duration from %s: %s", audio_path, exc)
 
         summary_path = meeting_dir / "meeting_report.md"
+        improved_path = meeting_dir / CLEANED_TRANSCRIPT_FILENAME
         entries.append(
             MeetingEntry(
                 title=title,
@@ -226,6 +236,7 @@ def list_meetings(output_root: Path) -> list[MeetingEntry]:
                 duration_seconds=duration_seconds,
                 transcript_path=transcript_path,
                 summary_path=summary_path if summary_path.is_file() else None,
+                improved_path=improved_path if improved_path.is_file() else None,
             )
         )
 
@@ -285,10 +296,16 @@ class MeetingControlApp:
         self._loopback_device_names: dict[str, str] = {}
         self._microphone_devices: dict[str, int] = {}
         self._meeting_entries: dict[str, MeetingEntry] = {}
+        self._glossary_entries: list[GlossaryEntry] = []
+        self._glossary_dirty = False
         self._selected_transcript_text = ""
         self._selected_system_label = ""
+        self._preview_path: Path | None = None
+        self._preview_improved = False
         self._session_summary_enabled = True
+        self._session_cleanup_enabled = True
         self._summary_enabled = tk.BooleanVar(value=True)
+        self._cleanup_enabled = tk.BooleanVar(value=True)
         self._silence_stop_enabled = tk.BooleanVar(value=True)
         self._voice_prompt_enabled = tk.BooleanVar(value=True)
         self._watch = CaptureWatch(capture_watch_config(config))
@@ -316,6 +333,7 @@ class MeetingControlApp:
         self._configure_styles()
         self._build_interface()
         self._refresh_meetings()
+        self._refresh_glossary()
         self._refresh_devices()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self.root.after(120, self._poll_messages)
@@ -384,8 +402,10 @@ class MeetingControlApp:
         self.notebook.pack(fill="both", expand=True)
         capture_tab = ttk.Frame(self.notebook, style="App.TFrame")
         meetings_tab = ttk.Frame(self.notebook, style="App.TFrame")
+        self.glossary_tab = ttk.Frame(self.notebook, style="App.TFrame")
         self.notebook.add(capture_tab, text="Captura")
         self.notebook.add(meetings_tab, text="Reuniones")
+        self.notebook.add(self.glossary_tab, text="Glosario")
 
         container = ttk.Frame(capture_tab, style="App.TFrame", padding=(24, 20))
         container.pack(fill="both", expand=True)
@@ -453,7 +473,23 @@ class MeetingControlApp:
             text=f"Generar resumen y analisis al terminar ({self.config.summary_provider})",
             variable=self._summary_enabled,
         )
-        self.summary_check.pack(anchor="w", padx=18, pady=(0, 6 if self.config.silence_autostop_seconds > 0 else 13))
+        has_cleanup = self._supports_transcript_cleanup()
+        self.summary_check.pack(
+            anchor="w",
+            padx=18,
+            pady=(0, 6 if has_cleanup or self.config.silence_autostop_seconds > 0 else 13),
+        )
+        if has_cleanup:
+            self.cleanup_check = ttk.Checkbutton(
+                status_card,
+                text=f"Guardar transcripción mejorada con {self.config.summary_provider}",
+                variable=self._cleanup_enabled,
+            )
+            self.cleanup_check.pack(
+                anchor="w",
+                padx=18,
+                pady=(0, 6 if self.config.silence_autostop_seconds > 0 else 13),
+            )
         if self.config.silence_autostop_seconds > 0:
             minutes = self.config.silence_autostop_seconds / 60.0
             self.silence_check = ttk.Checkbutton(
@@ -495,6 +531,7 @@ class MeetingControlApp:
         ).pack(anchor="w", side="bottom", pady=(8, 0))
 
         self._build_meetings_interface(meetings_tab)
+        self._build_glossary_interface(self.glossary_tab)
 
     def _build_meetings_interface(self, parent: ttk.Frame) -> None:
         container = ttk.Frame(parent, style="App.TFrame", padding=(24, 20))
@@ -532,18 +569,20 @@ class MeetingControlApp:
 
         table_frame = ttk.Frame(card, style="Card.TFrame")
         table_frame.pack(fill="both", expand=True, padx=16, pady=(0, 8))
-        columns = ("title", "date", "duration", "transcript", "summary")
+        columns = ("title", "date", "duration", "transcript", "improved", "summary")
         self.meetings_table = ttk.Treeview(table_frame, columns=columns, show="headings", height=8)
         self.meetings_table.heading("title", text="Reunión")
         self.meetings_table.heading("date", text="Fecha")
         self.meetings_table.heading("duration", text="Duración")
-        self.meetings_table.heading("transcript", text="Transcripción")
+        self.meetings_table.heading("transcript", text="Cruda")
+        self.meetings_table.heading("improved", text="Mejorada")
         self.meetings_table.heading("summary", text="Resumen")
-        self.meetings_table.column("title", width=280, anchor="w")
-        self.meetings_table.column("date", width=140, anchor="w")
-        self.meetings_table.column("duration", width=90, anchor="center")
-        self.meetings_table.column("transcript", width=100, anchor="center")
-        self.meetings_table.column("summary", width=100, anchor="center")
+        self.meetings_table.column("title", width=250, anchor="w")
+        self.meetings_table.column("date", width=130, anchor="w")
+        self.meetings_table.column("duration", width=85, anchor="center")
+        self.meetings_table.column("transcript", width=85, anchor="center")
+        self.meetings_table.column("improved", width=85, anchor="center")
+        self.meetings_table.column("summary", width=90, anchor="center")
         scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.meetings_table.yview)
         self.meetings_table.configure(yscrollcommand=scrollbar.set)
         self.meetings_table.pack(side="left", fill="both", expand=True)
@@ -562,6 +601,13 @@ class MeetingControlApp:
             style="Title.Card.TLabel",
         )
         self.preview_title_label.pack(side="left")
+        self.improved_toggle_button = ttk.Button(
+            preview_header,
+            text="Ver mejorada",
+            command=self._toggle_improved_preview,
+            state="disabled",
+        )
+        self.improved_toggle_button.pack(side="right", padx=(0, 8))
         self.copy_transcript_button = ttk.Button(
             preview_header,
             text="Copiar",
@@ -634,6 +680,287 @@ class MeetingControlApp:
         self.optimization_label = ttk.Label(container, text="", wraplength=800, foreground="#667085")
         self.optimization_label.pack(fill="x", side="bottom", before=recovery_row, pady=(8, 0))
 
+    def _build_glossary_interface(self, parent: ttk.Frame) -> None:
+        container = ttk.Frame(parent, style="App.TFrame", padding=(24, 20))
+        container.pack(fill="both", expand=True)
+        header = ttk.Frame(container, style="App.TFrame")
+        header.pack(fill="x", pady=(0, 18))
+        ttk.Label(
+            header,
+            text="GLOSARIO",
+            font=("Segoe UI", 18, "bold"),
+            foreground="#101828",
+        ).pack(side="left")
+        self.glossary_save_button = ttk.Button(
+            header,
+            text="Guardar cambios",
+            style="Refresh.TButton",
+            command=self._save_glossary,
+        )
+        self.glossary_save_button.pack(side="right")
+
+        card = self._card(container)
+        card.pack(fill="both", expand=True)
+        ttk.Label(
+            card,
+            text=(
+                "Whisper recibe solo los términos correctos como contexto de la transcripción. "
+                "Las variantes se corrigen al generar resúmenes y análisis. "
+                "Los cambios se aplican a las próximas transcripciones."
+            ),
+            style="Muted.Card.TLabel",
+            wraplength=800,
+            justify="left",
+        ).pack(anchor="w", padx=16, pady=(14, 10))
+
+        table_frame = ttk.Frame(card, style="Card.TFrame")
+        table_frame.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        columns = ("term", "variants")
+        self.glossary_table = ttk.Treeview(table_frame, columns=columns, show="headings", height=12)
+        self.glossary_table.heading("term", text="Término correcto")
+        self.glossary_table.heading("variants", text="Variantes que reemplaza")
+        self.glossary_table.column("term", width=270, anchor="w")
+        self.glossary_table.column("variants", width=450, anchor="w")
+        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.glossary_table.yview)
+        self.glossary_table.configure(yscrollcommand=scrollbar.set)
+        self.glossary_table.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self.glossary_table.bind("<Double-1>", lambda _event: self._edit_glossary_entry())
+        self.glossary_table.bind("<Delete>", lambda _event: self._delete_glossary_entry())
+        self.glossary_table.bind("<<TreeviewSelect>>", lambda _event: self._update_glossary_buttons())
+
+        actions = ttk.Frame(card, style="Card.TFrame")
+        actions.pack(fill="x", padx=16, pady=(0, 8))
+        self.glossary_add_button = ttk.Button(
+            actions, text="Agregar término", command=self._add_glossary_entry
+        )
+        self.glossary_add_button.pack(side="left")
+        self.glossary_edit_button = ttk.Button(
+            actions, text="Editar", command=self._edit_glossary_entry, state="disabled"
+        )
+        self.glossary_edit_button.pack(side="left", padx=(8, 0))
+        self.glossary_delete_button = ttk.Button(
+            actions, text="Eliminar", command=self._delete_glossary_entry, state="disabled"
+        )
+        self.glossary_delete_button.pack(side="left", padx=(8, 0))
+        ttk.Button(actions, text="Recargar", command=self._reload_glossary).pack(side="right")
+        ttk.Button(actions, text="Abrir archivo", command=self._open_glossary_file).pack(
+            side="right", padx=(0, 8)
+        )
+
+        self.glossary_status_label = ttk.Label(
+            card, text="", style="Muted.Card.TLabel", wraplength=800, justify="left"
+        )
+        self.glossary_status_label.pack(anchor="w", padx=16, pady=(0, 14))
+
+    def _refresh_glossary(self) -> None:
+        try:
+            entries = read_glossary_entries()
+        except (OSError, UnicodeError, ValueError) as exc:
+            logger.exception("Could not load the transcription glossary")
+            self._glossary_entries = []
+            self._glossary_dirty = False
+            self._render_glossary()
+            self._set_glossary_status(f"No se pudo leer el glosario: {exc}")
+            return
+        self._glossary_entries = entries
+        self._glossary_dirty = False
+        self._render_glossary()
+        self._set_glossary_status(self._glossary_summary_text())
+
+    def _glossary_summary_text(self) -> str:
+        count = len(self._glossary_entries)
+        noun = "término" if count == 1 else "términos"
+        message = f"{count} {noun} · {glossary_path()}"
+        if os.getenv("WHISPER_GLOSSARY", "").strip():
+            message += (
+                "\nWHISPER_GLOSSARY está definido en .env, así que la transcripción ignora este "
+                "archivo hasta que quites esa variable."
+            )
+        return message
+
+    def _render_glossary(self) -> None:
+        for item in self.glossary_table.get_children():
+            self.glossary_table.delete(item)
+        for index, entry in enumerate(self._glossary_entries):
+            self.glossary_table.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(entry.term, ", ".join(entry.variants) or "—"),
+            )
+        self._update_glossary_buttons()
+
+    def _set_glossary_status(self, message: str) -> None:
+        self.glossary_status_label.configure(text=message)
+
+    def _update_glossary_buttons(self) -> None:
+        state = "normal" if self._glossary_selected_index() is not None else "disabled"
+        self.glossary_edit_button.configure(state=state)
+        self.glossary_delete_button.configure(state=state)
+
+    def _glossary_selected_index(self) -> int | None:
+        selection = self.glossary_table.selection()
+        if not selection:
+            return None
+        try:
+            index = int(selection[0])
+        except ValueError:
+            return None
+        return index if 0 <= index < len(self._glossary_entries) else None
+
+    def _add_glossary_entry(self) -> None:
+        entry = self._glossary_entry_dialog("Agregar término")
+        if entry is None:
+            return
+        self._glossary_entries.append(entry)
+        self._glossary_changed()
+        last = str(len(self._glossary_entries) - 1)
+        self.glossary_table.selection_set(last)
+        self.glossary_table.see(last)
+
+    def _edit_glossary_entry(self) -> None:
+        index = self._glossary_selected_index()
+        if index is None:
+            return
+        entry = self._glossary_entry_dialog("Editar término", self._glossary_entries[index], index)
+        if entry is None:
+            return
+        self._glossary_entries[index] = entry
+        self._glossary_changed()
+        self.glossary_table.selection_set(str(index))
+
+    def _delete_glossary_entry(self) -> None:
+        index = self._glossary_selected_index()
+        if index is None:
+            return
+        term = self._glossary_entries[index].term
+        if not messagebox.askyesno(
+            "Glosario", f"¿Eliminar «{term}» del glosario?", parent=self.root
+        ):
+            return
+        del self._glossary_entries[index]
+        self._glossary_changed()
+
+    def _glossary_changed(self) -> None:
+        self._glossary_dirty = True
+        self._render_glossary()
+        self._set_glossary_status(
+            f"Cambios sin guardar · {glossary_path()}\n"
+            "Pulsa «Guardar cambios» para aplicarlos a las próximas transcripciones."
+        )
+
+    def _glossary_entry_dialog(
+        self, title: str, entry: GlossaryEntry | None = None, index: int | None = None
+    ) -> GlossaryEntry | None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.configure(background="#f4f6f8")
+        dialog.resizable(False, False)
+        result: list[GlossaryEntry] = []
+
+        body = ttk.Frame(dialog, style="App.TFrame", padding=(22, 18))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Término correcto", foreground="#344054").grid(
+            row=0, column=0, sticky="w"
+        )
+        term_var = tk.StringVar(value=entry.term if entry else "")
+        term_entry = ttk.Entry(body, textvariable=term_var, width=48)
+        term_entry.grid(row=1, column=0, sticky="ew", pady=(4, 12))
+        ttk.Label(body, text="Variantes incorrectas (separadas por coma)", foreground="#344054").grid(
+            row=2, column=0, sticky="w"
+        )
+        variants_var = tk.StringVar(value=", ".join(entry.variants) if entry else "")
+        variants_entry = ttk.Entry(body, textvariable=variants_var, width=48)
+        variants_entry.grid(row=3, column=0, sticky="ew", pady=(4, 12))
+        error_label = ttk.Label(body, text="", foreground="#b54708", wraplength=360, justify="left")
+        error_label.grid(row=4, column=0, sticky="w")
+
+        def submit() -> None:
+            term = term_var.get().strip()
+            if not term:
+                error_label.configure(text="Escribe el término correcto.")
+                return
+            if "|" in term or "," in term:
+                error_label.configure(text="El término correcto no puede contener «|» ni comas.")
+                return
+            variants = tuple(
+                part.strip() for part in variants_var.get().split(",") if part.strip()
+            )
+            if any("|" in variant for variant in variants):
+                error_label.configure(text="Las variantes no pueden contener «|».")
+                return
+            existing = {
+                item.term.casefold()
+                for position, item in enumerate(self._glossary_entries)
+                if position != index
+            }
+            if term.casefold() in existing:
+                error_label.configure(text=f"«{term}» ya está en el glosario.")
+                return
+            result.append(GlossaryEntry(term, variants))
+            dialog.destroy()
+
+        def cancel(*_args: object) -> None:
+            dialog.destroy()
+
+        buttons = ttk.Frame(body, style="App.TFrame")
+        buttons.grid(row=5, column=0, sticky="e", pady=(14, 0))
+        ttk.Button(buttons, text="Cancelar", command=cancel).pack(side="left")
+        ttk.Button(buttons, text="Guardar", command=submit).pack(side="left", padx=(8, 0))
+        dialog.bind("<Return>", lambda _event: submit())
+        dialog.bind("<Escape>", cancel)
+        term_entry.focus_set()
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        return result[0] if result else None
+
+    def _reload_glossary(self) -> None:
+        if self._glossary_dirty and not messagebox.askyesno(
+            "Glosario",
+            "Se descartarán los cambios sin guardar. ¿Recargar el archivo?",
+            parent=self.root,
+        ):
+            return
+        self._refresh_glossary()
+
+    def _open_glossary_file(self) -> None:
+        path = glossary_path()
+        if not path.exists():
+            messagebox.showwarning(
+                "Glosario",
+                f"El archivo todavía no existe:\n{path}\n\nGuarda un término para crearlo.",
+                parent=self.root,
+            )
+            return
+        if os.name != "nt":
+            messagebox.showinfo("Glosario", f"Archivo del glosario:\n{path}", parent=self.root)
+            return
+        try:
+            os.startfile(path)
+        except OSError as exc:
+            messagebox.showerror("Glosario", f"No se pudo abrir el archivo:\n{exc}", parent=self.root)
+
+    def _save_glossary(self) -> bool:
+        try:
+            path = save_glossary_entries(self._glossary_entries)
+        except (OSError, UnicodeError, ValueError) as exc:
+            logger.exception("Could not save the transcription glossary")
+            messagebox.showerror("Glosario", f"No se pudo guardar el glosario:\n{exc}", parent=self.root)
+            return False
+        self._glossary_dirty = False
+        try:
+            self.config = replace(self.config, initial_prompt=resolve_initial_prompt())
+        except (OSError, UnicodeError, ValueError) as exc:
+            logger.exception("Could not reload the glossary prompt")
+            self._set_glossary_status(
+                f"Glosario guardado en {path}, pero no se pudo recargar el prompt: {exc}"
+            )
+            return True
+        self._set_glossary_status(self._glossary_summary_text())
+        return True
+
     def _refresh_meetings(self) -> None:
         entries = list_meetings(self.config.output_root)
         for item in self.meetings_table.get_children():
@@ -651,6 +978,7 @@ class MeetingControlApp:
                     entry.meeting_date.strftime("%d/%m/%Y %H:%M"),
                     format_meeting_duration(entry.duration_seconds),
                     "Ver" if entry.transcript_path.is_file() else "Pendiente",
+                    "Ver" if entry.improved_path is not None else "—",
                     "Ver" if entry.summary_path is not None else "—",
                 ),
             )
@@ -663,10 +991,18 @@ class MeetingControlApp:
         self.rename_meeting_button.configure(state="disabled")
         self.optimize_audio_button.configure(state="disabled")
         self.transcribe_audio_button.configure(state="disabled")
+        self.improved_toggle_button.configure(state="disabled", text="Ver mejorada")
         self.preview_title_label.configure(text="Previsualización de la transcripción")
+        self._preview_path = None
+        self._preview_improved = False
+        self._selected_transcript_text = ""
         self._set_transcript_preview("")
 
     def _on_tab_changed(self, _event: tk.Event[tk.Misc]) -> None:
+        if self.notebook.select() == str(self.glossary_tab):
+            if not self._glossary_dirty:
+                self._refresh_glossary()
+            return
         self._refresh_meetings()
 
     def _on_meeting_selected(self, _event: tk.Event[tk.Misc]) -> None:
@@ -674,7 +1010,10 @@ class MeetingControlApp:
         entry = self._meeting_entries.get(selection[0]) if selection else None
         if entry is None:
             self._selected_transcript_text = ""
+            self._preview_path = None
+            self._preview_improved = False
             self._set_transcript_preview("")
+            self.improved_toggle_button.configure(state="disabled", text="Ver mejorada")
             self.open_transcript_button.configure(state="disabled")
             self.open_summary_button.configure(state="disabled")
             self.copy_transcript_button.configure(state="disabled")
@@ -685,6 +1024,11 @@ class MeetingControlApp:
         has_transcript = entry.transcript_path.is_file()
         if not has_transcript:
             self._selected_transcript_text = ""
+            self._preview_path = None
+            self._preview_improved = False
+            self.improved_toggle_button.configure(
+                state="disabled", text="Ver mejorada"
+            )
             self._set_transcript_preview(
                 "Grabación pendiente de transcripción.\n\n"
                 "Pulsa «Transcribir grabación» para procesar el audio guardado localmente. "
@@ -692,22 +1036,47 @@ class MeetingControlApp:
             )
             self.copy_transcript_button.configure(state="disabled")
         else:
-            try:
-                self._selected_transcript_text = entry.transcript_path.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeError) as exc:
-                self._selected_transcript_text = ""
-                logger.exception("Could not load meeting transcript %s", entry.transcript_path)
-                self._set_transcript_preview(f"No se pudo cargar la transcripción:\n{exc}")
-                self.copy_transcript_button.configure(state="disabled")
-            else:
-                self._set_transcript_preview(self._selected_transcript_text)
-                self.copy_transcript_button.configure(state="normal")
+            self._render_transcript_file(entry, improved=False)
+            self.improved_toggle_button.configure(
+                state="normal" if entry.improved_path is not None else "disabled"
+            )
         self.preview_title_label.configure(text=entry.title)
         self.open_transcript_button.configure(state="normal" if has_transcript else "disabled")
         self.open_summary_button.configure(state="normal" if entry.summary_path is not None else "disabled")
         self.rename_meeting_button.configure(state="normal")
         self._update_optimize_button()
         self._update_transcribe_button()
+
+    def _render_transcript_file(self, entry: MeetingEntry, *, improved: bool) -> None:
+        path = entry.transcript_path
+        if improved:
+            if entry.improved_path is None:
+                return
+            path = entry.improved_path
+        try:
+            content = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            self._selected_transcript_text = ""
+            self._preview_path = None
+            self._preview_improved = False
+            logger.exception("Could not load meeting transcript %s", path)
+            self._set_transcript_preview(f"No se pudo cargar la transcripción:\n{exc}")
+            self.copy_transcript_button.configure(state="disabled")
+            self.improved_toggle_button.configure(text="Ver mejorada")
+            return
+        self._selected_transcript_text = content
+        self._preview_path = path
+        self._preview_improved = improved
+        self._set_transcript_preview(content)
+        self.copy_transcript_button.configure(state="normal")
+        self.improved_toggle_button.configure(text="Ver cruda" if improved else "Ver mejorada")
+
+    def _toggle_improved_preview(self) -> None:
+        selection = self.meetings_table.selection()
+        entry = self._meeting_entries.get(selection[0]) if selection else None
+        if entry is None or entry.improved_path is None:
+            return
+        self._render_transcript_file(entry, improved=not self._preview_improved)
 
     def _update_transcribe_button(self) -> None:
         selection = self.meetings_table.selection()
@@ -873,6 +1242,7 @@ class MeetingControlApp:
             duration_seconds=entry.duration_seconds,
             transcript_path=entry.transcript_path,
             summary_path=entry.summary_path,
+            improved_path=entry.improved_path,
         )
         values = self.meetings_table.item(item_id, "values")
         self.meetings_table.item(item_id, values=(new_title, *values[1:]))
@@ -930,8 +1300,14 @@ class MeetingControlApp:
             if column == "#4":
                 entry = self._meeting_entries.get(item_id)
                 if entry is not None and entry.transcript_path.is_file():
+                    self._render_transcript_file(entry, improved=False)
                     self._open_selected_transcript()
             elif column == "#5":
+                entry = self._meeting_entries.get(item_id)
+                if entry is not None and entry.improved_path is not None:
+                    self._render_transcript_file(entry, improved=True)
+                    self._open_selected_transcript()
+            elif column == "#6":
                 self._open_selected_summary()
 
     def _on_meeting_table_double_click(self, _event: tk.Event[tk.Misc]) -> None:
@@ -942,14 +1318,17 @@ class MeetingControlApp:
         if not selection:
             return
         entry = self._meeting_entries.get(selection[0])
-        if entry is None or not entry.transcript_path.is_file():
+        if entry is None:
+            return
+        target = self._preview_path if self._preview_path is not None else entry.transcript_path
+        if not target.is_file():
             messagebox.showerror("Archivo no encontrado", "La transcripción seleccionada ya no existe.", parent=self.root)
             self._refresh_meetings()
             return
         try:
-            os.startfile(entry.transcript_path)
+            os.startfile(target)
         except OSError as exc:
-            logger.exception("Could not open meeting transcript %s", entry.transcript_path)
+            logger.exception("Could not open meeting transcript %s", target)
             messagebox.showerror("No se pudo abrir el archivo", str(exc), parent=self.root)
 
     def _open_selected_summary(self) -> None:
@@ -1228,6 +1607,7 @@ class MeetingControlApp:
             return
         self._close_voice_prompt()
         self._session_summary_enabled = self._summary_enabled.get()
+        self._session_cleanup_enabled = self._supports_transcript_cleanup() and self._cleanup_enabled.get()
         self._set_status("GUARDANDO AUDIO", "Cerrando la captura y preparando el archivo de audio...", "stopping")
         self.stop_button.configure(state="disabled")
         self.start_button.configure(state="disabled")
@@ -1237,6 +1617,7 @@ class MeetingControlApp:
         recorder = self._recorder
         output_dir = self._output_dir
         summary_enabled = self._session_summary_enabled
+        cleanup_enabled = self._session_cleanup_enabled
         if recorder is None or output_dir is None:
             self._messages.put(OperationFailed("No hay una grabacion activa para procesar."))
             return
@@ -1276,11 +1657,13 @@ class MeetingControlApp:
 
             report_path: Path | None = None
             analysis_path: Path | None = None
-            if summary_enabled:
+            if summary_enabled or cleanup_enabled:
                 self._messages.put(
                     ProcessingPhase(
                         "GENERANDO INFORMES",
-                        "Creando resumen y analisis de la reunion...",
+                        "Mejorando la transcripcion y creando resumen y analisis de la reunion..."
+                        if summary_enabled
+                        else "Generando la transcripcion mejorada...",
                         "summarizing",
                     )
                 )
@@ -1290,15 +1673,26 @@ class MeetingControlApp:
                         anthropic_model=self.config.anthropic_model,
                         google_model=self.config.google_model,
                         openrouter_model=self.config.openrouter_model,
+                        cleanup_pass=cleanup_enabled,
                     )
                 )
-                cleaned_transcript = summarizer.cleanup_transcript(transcript.text)
-                report_path = summarizer.summarize_to_file(cleaned_transcript, output_dir)
-                analysis_path = output_dir / "meeting_analysis.md"
-                analysis_path.write_text(
-                    summarizer.build_meeting_analysis(cleaned_transcript).strip() + "\n",
-                    encoding="utf-8-sig",
-                )
+                working_text = transcript.text
+                if cleanup_enabled:
+                    try:
+                        improved_path = summarizer.save_cleaned_transcript(transcript.text, output_dir)
+                    except Exception:
+                        # A failed cleanup must not discard the raw transcript or the report.
+                        logger.exception("Could not save the improved transcript in %s", output_dir)
+                    else:
+                        if improved_path is not None:
+                            working_text = improved_path.read_text(encoding="utf-8-sig").strip()
+                if summary_enabled:
+                    report_path = summarizer.summarize_to_file(working_text, output_dir)
+                    analysis_path = output_dir / "meeting_analysis.md"
+                    analysis_path.write_text(
+                        summarizer.build_meeting_analysis(working_text).strip() + "\n",
+                        encoding="utf-8-sig",
+                    )
 
         except Exception as exc:
             logger.exception("Meeting recording or post-processing failed")
@@ -1316,6 +1710,11 @@ class MeetingControlApp:
                 storage_optimization,
             )
         )
+
+    def _supports_transcript_cleanup(self) -> bool:
+        """The Google provider has no cleanup pass, so it cannot improve transcripts."""
+
+        return self.config.summary_provider.lower().strip() != "google"
 
     def _create_transcriber(self, *, diarize: bool) -> FasterWhisperTranscriber:
         transcriber = FasterWhisperTranscriber(
@@ -1660,6 +2059,18 @@ class MeetingControlApp:
             os.startfile(self._output_dir)
 
     def _on_close(self) -> None:
+        if self._glossary_dirty:
+            save_glossary = messagebox.askyesnocancel(
+                "Glosario",
+                "Hay cambios sin guardar en el glosario.\n\n"
+                "• Sí: guardarlos antes de cerrar.\n"
+                "• No: descartarlos.",
+                parent=self.root,
+            )
+            if save_glossary is None:
+                return
+            if save_glossary and not self._save_glossary():
+                return
         if self._state == "recording":
             should_stop = messagebox.askyesno(
                 "Detener grabacion",

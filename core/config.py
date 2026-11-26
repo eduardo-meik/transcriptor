@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -18,6 +19,116 @@ DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_WHISPER_GLOSSARY_PATH = PROJECT_ROOT / "whisper_glossary.txt"
+
+FALLBACK_GLOSSARY_PROMPT = (
+    "Reunión técnica: Kubernetes, Docker, AWS, GCP, microservicios, API, backend, frontend, "
+    "pull request, merge, sprint, deploy, CI/CD, refactor, observabilidad, log, tracing."
+)
+
+GLOSSARY_HEADER = (
+    "# Edita esta lista para ir agregando términos técnicos nuevos.",
+    "# La app carga esta lista y la usa como prompt para Whisper.",
+    "# OpenRouter recibe estos términos al generar resúmenes y análisis.",
+    "# Puedes también sobreescribirla temporalmente con WHISPER_GLOSSARY en .env.",
+    "# Formato opcional: Nombre correcto | variante incorrecta, otra variante",
+    "# Whisper recibe solo el nombre correcto; OpenRouter normaliza las variantes.",
+)
+
+
+@dataclass(frozen=True)
+class GlossaryEntry:
+    """One canonical term plus the transcription variants it replaces."""
+
+    term: str
+    variants: tuple[str, ...] = ()
+
+
+def glossary_path() -> Path:
+    """Return the glossary file the app reads and writes."""
+
+    override = os.getenv("WHISPER_GLOSSARY_PATH")
+    return Path(override).expanduser() if override else DEFAULT_WHISPER_GLOSSARY_PATH
+
+
+def _entries_from_text(text: str, path: Path) -> list[GlossaryEntry]:
+    entries: list[GlossaryEntry] = []
+    aliases: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        canonical, separator, variants = line.partition("|")
+        canonical = canonical.strip()
+        if not canonical:
+            raise ValueError(f"Empty canonical glossary term in {path}: {line}")
+        parsed: list[str] = []
+        if separator:
+            for variant in variants.split(","):
+                variant = variant.strip()
+                if not variant:
+                    raise ValueError(f"Empty glossary alias in {path}: {line}")
+                key = variant.casefold()
+                if key in aliases and aliases[key] != canonical:
+                    raise ValueError(f"Conflicting glossary alias in {path}: {variant}")
+                aliases[key] = canonical
+                parsed.append(variant)
+        entries.append(GlossaryEntry(canonical, tuple(parsed)))
+    return entries
+
+
+def read_glossary_entries(path: Path | None = None) -> list[GlossaryEntry]:
+    """Read the editable glossary entries, ignoring comments and blank lines."""
+
+    target = path or glossary_path()
+    if not target.exists():
+        return []
+    return _entries_from_text(target.read_text(encoding="utf-8-sig"), target)
+
+
+def save_glossary_entries(entries: Iterable[GlossaryEntry], path: Path | None = None) -> Path:
+    """Write the glossary atomically, keeping the existing comment header."""
+
+    target = path or glossary_path()
+    header = GLOSSARY_HEADER
+    if target.exists():
+        comments = tuple(
+            raw_line.rstrip()
+            for raw_line in target.read_text(encoding="utf-8-sig").splitlines()
+            if raw_line.lstrip().startswith("#")
+        )
+        if comments:
+            header = comments
+
+    lines = [*header, ""]
+    seen: dict[str, str] = {}
+    for entry in entries:
+        term = entry.term.strip()
+        variants = tuple(variant.strip() for variant in entry.variants if variant.strip())
+        if not term:
+            raise ValueError("Empty glossary term")
+        if "|" in term or "," in term:
+            raise ValueError(f"Glossary term cannot contain '|' or ',': {term}")
+        if any("|" in variant or "," in variant for variant in variants):
+            raise ValueError(f"Glossary variants cannot contain '|' or ',': {term}")
+        key = term.casefold()
+        if key in seen:
+            raise ValueError(f"Duplicate glossary term: {term}")
+        seen[key] = term
+        lines.append(f"{term} | {', '.join(variants)}" if variants else term)
+
+    text = "\n".join(lines).rstrip("\n") + "\n"
+    # Parse the result before replacing the file so an invalid edit never lands.
+    _entries_from_text(text, target)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f"{target.name}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    return target
 
 
 def _load_whisper_glossary() -> str:
@@ -37,41 +148,23 @@ def _load_whisper_glossary_data() -> tuple[str, dict[str, str]]:
     if override and override.strip():
         return override.strip(), {}
 
-    glossary_path = os.getenv("WHISPER_GLOSSARY_PATH")
-    if glossary_path:
-        path = Path(glossary_path).expanduser()
-    else:
-        path = DEFAULT_WHISPER_GLOSSARY_PATH
+    entries = read_glossary_entries()
+    if entries:
+        prompt = ", ".join(entry.term for entry in entries) + "."
+        aliases = {
+            variant.casefold(): entry.term
+            for entry in entries
+            for variant in entry.variants
+        }
+        return prompt, aliases
 
-    if path.exists():
-        terms: list[str] = []
-        aliases: dict[str, str] = {}
-        for raw_line in path.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            canonical, separator, variants = line.partition("|")
-            canonical = canonical.strip()
-            if not canonical:
-                raise ValueError(f"Empty canonical glossary term in {path}: {line}")
-            terms.append(canonical)
-            if separator:
-                for variant in variants.split(","):
-                    variant = variant.strip()
-                    if not variant:
-                        raise ValueError(f"Empty glossary alias in {path}: {line}")
-                    key = variant.casefold()
-                    if key in aliases and aliases[key] != canonical:
-                        raise ValueError(f"Conflicting glossary alias in {path}: {variant}")
-                    aliases[key] = canonical
-        if terms:
-            return ", ".join(terms) + ".", aliases
+    return FALLBACK_GLOSSARY_PROMPT, {}
 
-    return (
-        "Reunión técnica: Kubernetes, Docker, AWS, GCP, microservicios, API, backend, frontend, "
-        "pull request, merge, sprint, deploy, CI/CD, refactor, observabilidad, log, tracing.",
-        {},
-    )
+
+def resolve_initial_prompt() -> str:
+    """Return the prompt Whisper receives, honoring the environment override."""
+
+    return os.getenv("WHISPER_INITIAL_PROMPT") or _load_whisper_glossary()
 
 
 @dataclass(frozen=True)
@@ -106,7 +199,7 @@ def load_config() -> AppConfig:
 
     load_dotenv()
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-    prompt = os.getenv("WHISPER_INITIAL_PROMPT") or _load_whisper_glossary()
+    prompt = resolve_initial_prompt()
     # Resolve the output root against the project so results do not land in
     # whatever directory the command happened to be launched from.
     output_root_env = os.getenv("MEIK_OUTPUT_ROOT")

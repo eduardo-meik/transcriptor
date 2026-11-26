@@ -6,8 +6,17 @@ from unittest import mock
 
 import requests
 
-from core.config import DEFAULT_OPENROUTER_MODEL, AppConfig, load_config, _load_whisper_glossary
-from core.summarizer import MeetingSummarizer, SummaryConfig, SummaryError
+from core.config import (
+    DEFAULT_OPENROUTER_MODEL,
+    AppConfig,
+    GlossaryEntry,
+    load_config,
+    read_glossary_entries,
+    resolve_initial_prompt,
+    save_glossary_entries,
+    _load_whisper_glossary,
+)
+from core.summarizer import CLEANED_TRANSCRIPT_FILENAME, MeetingSummarizer, SummaryConfig, SummaryError
 
 
 class OpenRouterRetryTests(unittest.TestCase):
@@ -102,6 +111,99 @@ class OpenRouterRetryTests(unittest.TestCase):
 
         self.assertEqual(post.call_count, 1)
         sleep.assert_not_called()
+
+
+class GlossaryFileTests(unittest.TestCase):
+    """The glossary is edited from the UI, so saving must preserve the file."""
+
+    def test_saved_entries_round_trip_and_keep_the_comment_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "whisper_glossary.txt"
+            path.write_text("# Header\nDynasub\n", encoding="utf-8")
+
+            self.assertEqual(
+                save_glossary_entries(
+                    [GlossaryEntry("Dynasub", ("DINASUR",)), GlossaryEntry("Yerko", ("Dierco",))],
+                    path,
+                ),
+                path,
+            )
+
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("# Header\n"))
+            self.assertIn("Dynasub | DINASUR", text)
+            self.assertEqual(
+                read_glossary_entries(path),
+                [GlossaryEntry("Dynasub", ("DINASUR",)), GlossaryEntry("Yerko", ("Dierco",))],
+            )
+
+    def test_saving_rejects_conflicting_variants_without_touching_the_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "whisper_glossary.txt"
+            path.write_text("Aquabim | Aquavim\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "Conflicting glossary alias"):
+                save_glossary_entries(
+                    [GlossaryEntry("One", ("variant",)), GlossaryEntry("Two", ("VARIANT",))], path
+                )
+
+            self.assertEqual(path.read_text(encoding="utf-8"), "Aquabim | Aquavim\n")
+
+    def test_duplicate_terms_are_rejected_before_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "whisper_glossary.txt"
+
+            with self.assertRaisesRegex(ValueError, "Duplicate glossary term"):
+                save_glossary_entries([GlossaryEntry("Yerko"), GlossaryEntry("YERKO")], path)
+
+            self.assertFalse(path.exists())
+
+    def test_new_terms_reach_the_whisper_prompt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "whisper_glossary.txt"
+            save_glossary_entries(
+                [GlossaryEntry("Dynasub", ("DINASUR",)), GlossaryEntry("Yerko", ("Dierco",))], path
+            )
+
+            with mock.patch.dict(os.environ, {"WHISPER_GLOSSARY_PATH": str(path)}, clear=True):
+                self.assertEqual(_load_whisper_glossary(), "Dynasub, Yerko.")
+                self.assertEqual(resolve_initial_prompt(), "Dynasub, Yerko.")
+
+
+class CleanedTranscriptTests(unittest.TestCase):
+    """The improved copy is a separate deliverable from the raw transcript."""
+
+    def test_cleanup_pass_saves_the_improved_copy_next_to_the_raw_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            provider = mock.Mock()
+            provider.cleanup.return_value = "Reunion con Dynasub"
+            with mock.patch.object(MeetingSummarizer, "_create_provider", return_value=provider):
+                path = MeetingSummarizer(SummaryConfig(cleanup_pass=True)).save_cleaned_transcript(
+                    "Reunion con DINASUR", output
+                )
+
+            self.assertEqual(path, output / CLEANED_TRANSCRIPT_FILENAME)
+            self.assertEqual(path.read_text(encoding="utf-8-sig"), "Reunion con Dynasub\n")
+
+    def test_disabled_cleanup_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            self.assertIsNone(
+                MeetingSummarizer(SummaryConfig()).save_cleaned_transcript("Texto", output)
+            )
+            self.assertFalse((output / CLEANED_TRANSCRIPT_FILENAME).exists())
+
+    def test_provider_without_cleanup_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            provider = mock.Mock(spec=["summarize"])
+            with mock.patch.object(MeetingSummarizer, "_create_provider", return_value=provider):
+                self.assertIsNone(
+                    MeetingSummarizer(SummaryConfig(provider="google", cleanup_pass=True))
+                    .save_cleaned_transcript("Texto", output)
+                )
+            self.assertFalse((output / CLEANED_TRANSCRIPT_FILENAME).exists())
 
 
 class MeetingAssistantTests(unittest.TestCase):

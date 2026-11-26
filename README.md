@@ -17,7 +17,7 @@ Run the meeting assistant with a desktop window:
 python main.py --gui
 ```
 
-The window lets you choose the WASAPI output and microphone, start and stop recording, and monitor each source's live audio level and meeting duration. It reports when a source is silent or unusually quiet. The interface uses a light palette and Segoe UI. When minimized during a recording, a small status window shows the elapsed time and can restore the main window. Transcription and the optional summary/analysis start after recording stops; transcription is not live. The summary checkbox is enabled by default and uses the provider configured in `.env`.
+The window lets you choose the WASAPI output and microphone, start and stop recording, and monitor each source's live audio level and meeting duration. It reports when a source is silent or unusually quiet. The interface uses a light palette and Segoe UI. When minimized during a recording, a small status window shows the elapsed time and can restore the main window. Transcription and the optional summary/analysis start after recording stops; transcription is not live. The summary checkbox is enabled by default and uses the provider configured in `.env`. Next to it, **Guardar transcripción mejorada** runs an extra cleanup pass and saves `transcript_cleaned.md`, the glossary-corrected copy of the raw transcript that also feeds the report and analysis; it is hidden for providers without a cleanup pass (Google).
 
 A capture left running after the meeting ends keeps writing digital silence, so
 the window also watches for it: once no source has carried audio for the
@@ -97,6 +97,15 @@ the transcript locally, without another AI request. Select a meeting to preview
 its `transcript_raw.md` file and copy its contents; use **Abrir archivo MD** to open
 it externally. **Ver resumen** opens `meeting_report.md` when one was generated.
 Use **Actualizar** to refresh the list.
+
+Each meeting folder keeps three separate outputs: `transcript_raw.md` (exactly
+what Whisper heard), `transcript_cleaned.md` (the glossary-corrected copy) and
+`meeting_report.md` (the summary). The **Cruda**, **Mejorada** and **Resumen**
+columns show which of them exist, and clicking a cell opens that file. When an
+improved copy exists, the preview header shows **Ver mejorada** / **Ver cruda**
+to switch the preview between both texts, and **Copiar** copies the one on
+screen. The improved copy is the text used to build the report, so the summary
+never sees the uncorrected spellings.
 
 #### Recovering a recording without a transcript
 
@@ -267,7 +276,18 @@ For deterministic spelling corrections, glossary lines can use
 these explicit aliases case-insensitively at whole-term boundaries before requests
 and after responses, without modifying the raw transcript. No fuzzy replacements
 or company/acronym equivalences are inferred. `WHISPER_GLOSSARY` overrides the file
-with plain prompt text and does not load its alias mappings.
+with plain prompt text and does not load its alias mappings. The `--cleanup` flag
+makes the CLI save the same `transcript_cleaned.md` and build the report from it.
+The **Glosario** tab edits this file without touching the code: add a term with its
+incorrect variants (for example `Dynasub | DINASUR` or `Yerko | Dierco`), edit or
+delete existing entries, then **Guardar cambios**. Saving keeps the comment header,
+rejects duplicate terms and conflicting aliases, and refreshes the Whisper prompt so
+the next recording already uses the new terms; summaries reread the file on every
+run. **Recargar** discards unsaved edits and reads the file again, **Abrir archivo**
+opens it externally, and closing the window with pending edits asks whether to save
+them first. When `WHISPER_GLOSSARY` is set in `.env` the tab shows a warning, because
+transcription ignores the file until that variable is removed. Existing transcripts
+and reports are not rewritten; regenerate them to apply new terms.
 
 The first transcription may download the `faster-whisper` model from Hugging Face. An unauthenticated HF Hub warning is normal; configure `HF_TOKEN` only if downloads are rate-limited or slow. The Windows symlink cache warning is harmless and disabled by default in the app.
 

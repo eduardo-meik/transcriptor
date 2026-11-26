@@ -46,7 +46,7 @@ class ManualTranscriptionTests(unittest.TestCase):
             "meetings_table", "transcribe_audio_button", "optimize_audio_button", "optimization_label",
             "message_label", "start_button", "stop_button", "open_folder_button", "open_transcript_button",
             "open_summary_button", "copy_transcript_button", "rename_meeting_button", "preview_title_label",
-            "meetings_count_label",
+            "meetings_count_label", "improved_toggle_button",
         ):
             setattr(app, widget, mock.Mock())
         app.meetings_table.selection.return_value = ("0",)

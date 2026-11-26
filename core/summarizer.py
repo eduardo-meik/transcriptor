@@ -60,6 +60,9 @@ class SummaryConfig:
     meeting_type: str = "technical"
 
 
+CLEANED_TRANSCRIPT_FILENAME = "transcript_cleaned.md"
+
+
 class MeetingSummarizer:
     """Generate a professional Markdown report from a raw transcript."""
 
@@ -89,6 +92,26 @@ class MeetingSummarizer:
         if not hasattr(provider, "cleanup"):
             return transcript
         return provider.cleanup(transcript)
+
+    def save_cleaned_transcript(self, transcript: str, output_dir: Path) -> Path | None:
+        """Save the glossary-corrected copy as `transcript_cleaned.md`.
+
+        Returns None when the cleanup pass is disabled or the provider cannot
+        clean transcripts, so the raw transcript stays the only text.
+        """
+
+        if not self.config.cleanup_pass or not transcript.strip():
+            return None
+        provider = self._create_provider()
+        if not hasattr(provider, "cleanup"):
+            return None
+        cleaned = provider.cleanup(transcript)
+        if not cleaned.strip():
+            raise SummaryError("The cleanup pass returned no text; the improved transcript was not saved.")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        path = output_dir / CLEANED_TRANSCRIPT_FILENAME
+        path.write_text(cleaned.strip() + "\n", encoding="utf-8-sig")
+        return path
 
     def build_meeting_analysis(self, transcript: str) -> str:
         """Generate dedicated analysis sections for technical meetings."""

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import queue
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ import main
 import meeting_gui
 from core.capture_quality import capture_warnings
 from core.audio_optimizer import AudioOptimizationReport
+from core.config import AppConfig, GlossaryEntry
 from meeting_gui import (
     AudioOptimizationComplete,
     MeetingControlApp,
@@ -69,6 +71,7 @@ class MeetingGuiTests(unittest.TestCase):
                 app.config = mock.Mock(loopback_stall_seconds=15.0)
                 app._output_dir = output_dir
                 app._session_summary_enabled = summary_enabled
+                app._session_cleanup_enabled = False
                 app._messages = queue.Queue()
                 app._recorder = mock.Mock()
                 app._recorder.session_peaks.return_value = {"system": 0.1, "microphone": 0.1}
@@ -115,6 +118,97 @@ class MeetingGuiTests(unittest.TestCase):
                 self.assertEqual(order, [*expected, "optimize"])
                 messages = list(app._messages.queue)
                 self.assertIsInstance(messages[-1], OperationFailed if fail_summary else meeting_gui.MeetingComplete)
+
+    def test_improved_transcript_is_saved_between_raw_transcript_and_report(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            output_dir = Path(temporary_dir)
+            app = MeetingControlApp.__new__(MeetingControlApp)
+            app.config = mock.Mock(loopback_stall_seconds=15.0, summary_provider="openrouter")
+            app._output_dir = output_dir
+            app._session_summary_enabled = True
+            app._session_cleanup_enabled = True
+            app._messages = queue.Queue()
+            app._recorder = mock.Mock()
+            app._recorder.session_peaks.return_value = {"system": 0.1, "microphone": 0.1}
+            app._recorder.stop.return_value.duration_seconds = 60.0
+            app._recorder.stop.return_value.system_stalled_seconds = 0.0
+            app._recorder.stop.return_value.system_reconnects = 0
+            app._recorder.stop.return_value.dropped_blocks = 0
+            app._recorder.stop.return_value.input_overflows = 0
+            transcript = mock.Mock(text="Crudo con DINASUR", markdown_path=output_dir / "transcript_raw.md")
+            transcriber = mock.Mock()
+            transcriber.transcribe_tracks.return_value = transcript
+            summary_config = mock.Mock()
+
+            def save_cleaned(text, directory):
+                path = directory / "transcript_cleaned.md"
+                path.write_text("Mejorado con Dynasub\n", encoding="utf-8-sig")
+                return path
+
+            summarizer = mock.Mock()
+            summarizer.save_cleaned_transcript.side_effect = save_cleaned
+            summarizer.summarize_to_file.return_value = output_dir / "meeting_report.md"
+            summarizer.build_meeting_analysis.return_value = "# Analysis"
+
+            with (
+                mock.patch("meeting_gui.FasterWhisperTranscriber", return_value=transcriber),
+                mock.patch("meeting_gui.MeetingSummarizer", return_value=summarizer),
+                mock.patch("meeting_gui.SummaryConfig", return_value=summary_config) as config_factory,
+                mock.patch.object(
+                    app, "_optimize_audio_after_processing",
+                    return_value=AudioOptimizationReport(converted=(), warnings=()),
+                ),
+            ):
+                app._process_recording_worker()
+
+            self.assertTrue(config_factory.call_args.kwargs["cleanup_pass"])
+            self.assertEqual(
+                (output_dir / "transcript_cleaned.md").read_text(encoding="utf-8-sig"),
+                "Mejorado con Dynasub\n",
+            )
+            summarizer.save_cleaned_transcript.assert_called_once_with("Crudo con DINASUR", output_dir)
+            summarizer.summarize_to_file.assert_called_once_with("Mejorado con Dynasub", output_dir)
+            summarizer.build_meeting_analysis.assert_called_once_with("Mejorado con Dynasub")
+            self.assertIsInstance(list(app._messages.queue)[-1], meeting_gui.MeetingComplete)
+
+    def test_failed_improvement_keeps_the_report_from_the_raw_transcript(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            output_dir = Path(temporary_dir)
+            app = MeetingControlApp.__new__(MeetingControlApp)
+            app.config = mock.Mock(loopback_stall_seconds=15.0, summary_provider="openrouter")
+            app._output_dir = output_dir
+            app._session_summary_enabled = True
+            app._session_cleanup_enabled = True
+            app._messages = queue.Queue()
+            app._recorder = mock.Mock()
+            app._recorder.session_peaks.return_value = {"system": 0.1, "microphone": 0.1}
+            app._recorder.stop.return_value.duration_seconds = 60.0
+            app._recorder.stop.return_value.system_stalled_seconds = 0.0
+            app._recorder.stop.return_value.system_reconnects = 0
+            app._recorder.stop.return_value.dropped_blocks = 0
+            app._recorder.stop.return_value.input_overflows = 0
+            transcript = mock.Mock(text="Crudo con DINASUR", markdown_path=output_dir / "transcript_raw.md")
+            transcriber = mock.Mock()
+            transcriber.transcribe_tracks.return_value = transcript
+            summarizer = mock.Mock()
+            summarizer.save_cleaned_transcript.side_effect = RuntimeError("OpenRouter request failed: 500")
+            summarizer.summarize_to_file.return_value = output_dir / "meeting_report.md"
+            summarizer.build_meeting_analysis.return_value = "# Analysis"
+
+            with (
+                mock.patch("meeting_gui.FasterWhisperTranscriber", return_value=transcriber),
+                mock.patch("meeting_gui.MeetingSummarizer", return_value=summarizer),
+                mock.patch("meeting_gui.SummaryConfig"),
+                mock.patch("meeting_gui.logger.exception"),
+                mock.patch.object(
+                    app, "_optimize_audio_after_processing",
+                    return_value=AudioOptimizationReport(converted=(), warnings=()),
+                ),
+            ):
+                app._process_recording_worker()
+
+            summarizer.summarize_to_file.assert_called_once_with("Crudo con DINASUR", output_dir)
+            self.assertIsInstance(list(app._messages.queue)[-1], meeting_gui.MeetingComplete)
 
     def _optimization_app(self, meeting_dir: Path) -> MeetingControlApp:
         app = MeetingControlApp.__new__(MeetingControlApp)
@@ -458,6 +552,27 @@ class MeetingGuiTests(unittest.TestCase):
 
         self.assertEqual(derive_meeting_title(transcript), "Todo excepto la Cato")
 
+    def test_meeting_entry_exposes_the_improved_transcript_when_it_exists(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            meeting_dir = Path(temporary_dir) / "20260101_120000"
+            meeting_dir.mkdir()
+            (meeting_dir / "transcript_raw.md").write_text("# Raw\n\nSe revisaron ventas.", encoding="utf-8")
+            (meeting_dir / "transcript_cleaned.md").write_text("# Raw\n\nSe revisaron ventas.\n", encoding="utf-8")
+
+            meetings = list_meetings(Path(temporary_dir))
+
+        self.assertEqual(meetings[0].improved_path, meeting_dir / "transcript_cleaned.md")
+
+    def test_meeting_entry_has_no_improved_transcript_by_default(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            meeting_dir = Path(temporary_dir) / "20260101_120000"
+            meeting_dir.mkdir()
+            (meeting_dir / "transcript_raw.md").write_text("# Raw\n\nSe revisaron ventas.", encoding="utf-8")
+
+            meetings = list_meetings(Path(temporary_dir))
+
+        self.assertIsNone(meetings[0].improved_path)
+
     def test_meeting_entry_includes_summary_only_when_report_exists(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             meeting_dir = Path(temporary_dir) / "20260101_120000"
@@ -561,6 +676,62 @@ class MeetingGuiTests(unittest.TestCase):
         with wave.open(str(path), "wb") as audio_file:
             audio_file.setparams((1, 2, 16_000, seconds * 16_000, "NONE", "not compressed"))
             audio_file.writeframes(b"\x00\x00" * seconds * 16_000)
+
+
+class GlossaryEditorTests(unittest.TestCase):
+    """The Glosario tab must persist edits and refresh the next Whisper prompt."""
+
+    @staticmethod
+    def _app(config: AppConfig) -> MeetingControlApp:
+        app = MeetingControlApp.__new__(MeetingControlApp)
+        app.root = mock.Mock()
+        app.config = config
+        app._glossary_entries = []
+        app._glossary_dirty = True
+        app.glossary_table = mock.Mock()
+        app.glossary_table.get_children.return_value = ()
+        app.glossary_table.selection.return_value = ()
+        app.glossary_status_label = mock.Mock()
+        app.glossary_edit_button = mock.Mock()
+        app.glossary_delete_button = mock.Mock()
+        return app
+
+    def test_saving_updates_the_file_and_the_next_transcription_prompt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "whisper_glossary.txt"
+            path.write_text("# Header\nReunión técnica\n", encoding="utf-8")
+            app = self._app(AppConfig(initial_prompt="Reunión técnica."))
+            app._glossary_entries = [
+                GlossaryEntry("Reunión técnica"),
+                GlossaryEntry("Dynasub", ("DINASUR",)),
+                GlossaryEntry("Yerko", ("Dierco",)),
+            ]
+
+            with mock.patch.dict(os.environ, {"WHISPER_GLOSSARY_PATH": str(path)}, clear=True):
+                self.assertTrue(app._save_glossary())
+
+            self.assertIn("Yerko | Dierco", path.read_text(encoding="utf-8"))
+            self.assertEqual(app.config.initial_prompt, "Reunión técnica, Dynasub, Yerko.")
+            self.assertFalse(app._glossary_dirty)
+
+    def test_save_failure_keeps_the_edits_and_reports_the_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "whisper_glossary.txt"
+            app = self._app(AppConfig())
+            app._glossary_entries = [
+                GlossaryEntry("One", ("variant",)),
+                GlossaryEntry("Two", ("VARIANT",)),
+            ]
+
+            with (
+                mock.patch.dict(os.environ, {"WHISPER_GLOSSARY_PATH": str(path)}, clear=True),
+                mock.patch("meeting_gui.messagebox.showerror") as show_error,
+            ):
+                self.assertFalse(app._save_glossary())
+
+            show_error.assert_called_once()
+            self.assertTrue(app._glossary_dirty)
+            self.assertFalse(path.exists())
 
 
 class GuiLoopResilienceTests(unittest.TestCase):

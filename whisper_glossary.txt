@@ -6,9 +6,10 @@
 # Whisper recibe solo el nombre correcto; OpenRouter normaliza las variantes.
 
 Reunión técnica
-Dynasub
+Dynasub | DINASUR
 Aquabim | Aquavim
 BM5
 As-Built
 Redes Pecerasa
 Redes Loberas
+Yerko | Dierco

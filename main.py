@@ -391,11 +391,12 @@ def main() -> int:
                 )
             )
 
-            cleaned_transcript = summarizer.cleanup_transcript(transcript.text)
-            if cleaned_transcript != transcript.text:
-                cleaned_path = output_dir / "transcript_cleaned.md"
-                cleaned_path.write_text(cleaned_transcript.strip() + "\n", encoding="utf-8-sig")
-                print(f"Saved cleaned transcript: {cleaned_path}")
+            cleaned_path = summarizer.save_cleaned_transcript(transcript.text, output_dir)
+            if cleaned_path is not None:
+                print(f"Saved improved transcript: {cleaned_path}")
+                cleaned_transcript = cleaned_path.read_text(encoding="utf-8-sig")
+            else:
+                cleaned_transcript = transcript.text
 
             if args.analysis_only:
                 analysis_path = output_dir / "meeting_analysis.md"

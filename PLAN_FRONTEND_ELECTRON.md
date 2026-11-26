@@ -1,0 +1,601 @@
+# Plan: frontend Electron (Quique) para Transcriptor
+
+## Objetivo
+
+Reemplazar (o acompañar) la ventana Tkinter de `meeting_gui.py` por una
+aplicación de escritorio Electron + React + TypeScript con el diseño de
+**Yogurt** (`C:\Meik_Apps\Tools\yogurt`), conservando intacto el motor Python
+(`core/`): captura WASAPI, faster-whisper/WhisperX, resumen con proveedores
+externos, optimización WAV→MP3, glosario y biblioteca de reuniones.
+
+La aplicación no se reescribe: Electron es la **capa de presentación**, Python
+sigue siendo el **motor** que hace el trabajo pesado (GPU, audio, FFmpeg).
+
+## Alcance
+
+Incluye:
+
+- Ventana principal con barra lateral y las cinco secciones del producto:
+  **Captura**, **Reuniones**, **Transcribir**, **Glosario**, **Ajustes**.
+- Medidores de nivel en vivo, temporizador, estados de la sesión, avisos de
+  canal silencioso/estancado, auto-stop por silencio y pregunta "¿Continúa la
+  reunión?".
+- Ventana compacta *always-on-top* durante la grabación minimizada.
+- Biblioteca de reuniones con búsqueda, detalle por pestañas
+  (Transcripción / Mejorada / Informe / Análisis), reproductor de audio,
+  renombrar, transcribir audio pendiente, optimizar a MP3, abrir carpeta.
+- CRUD del glosario (lo que Whisper recibe como `initial_prompt`).
+- Sección **Transcribir archivo**: audio o video suelto → TXT/SRT/VTT/JSON,
+  equivalente actual de `transcriptor.py` pero sobre el motor `core/`.
+- Empaquetado con `electron-builder` para Windows.
+
+No incluye (explícito):
+
+- Reescribir captura de audio, ASR o resumen en Node. Nunca.
+- Edición de transcripciones enriquecida (tipo Notas de Yogurt) en la v1.
+- Sincronización en la nube, calendario, companion móvil, MCP.
+
+## Inventario del estado actual
+
+| Pieza | Archivo | Rol |
+|---|---|---|
+| Entry point | `main.py` | CLI + `--gui` → `run_gui(config)` |
+| UI Tkinter | `meeting_gui.py` (2 100 líneas) | 3 pestañas, medidores, popup, biblioteca, glosario |
+| Captura | `core/audio_recorder.py` | `levels()`, `elapsed_seconds()`, `session_peaks()`, `silence_seconds()`, `system_stalled_seconds()`, `start()`, `stop()` |
+| Watchdog | `core/capture_watch.py` | silencio, voz, disco, tope de duración |
+| ASR | `core/transcriber.py` | `FasterWhisperTranscriber.transcribe_tracks()`, `on_progress` |
+| Informes | `core/summarizer.py` | `summarize_to_file()`, `save_cleaned_transcript()`, `build_meeting_analysis()` |
+| MP3 | `core/audio_optimizer.py` | `optimize_wav_files()`, `read_mp3_duration()` |
+| Config | `core/config.py` | `AppConfig`, glosario, `.env` |
+| Datos | `outputs/<YYYYmmdd_HHMMSS>/` | `meeting_title.txt`, `transcript_raw.md`, `transcript_cleaned.md`, `meeting_report.md`, `meeting_analysis.md`, `meeting_audio.mp3`, `microphone_raw.mp3`, `system_loopback.mp3` |
+| Transcriptor de archivos | `transcriptor.py` | Whisper de archivo suelto → txt/srt/vtt/json (usa el paquete `whisper`, no `faster-whisper`) |
+| Calidad | 85 tests unittest + `ruff` + `mypy` en `.github/workflows/ci.yml` | |
+
+Observación clave: `meeting_gui.py` ya está escrito como **UI sobre una cola de
+mensajes** (`RecordingStarted`, `CaptureSaved`, `ProcessingPhase`,
+`TranscriptionProgress`, `MeetingComplete`, `OperationFailed`,
+`AudioOptimizationComplete`, `TranscriptionComplete`). Ese contrato es
+exactamente lo que el frontend necesita: sólo hay que serializarlo a JSON.
+
+## Referencia de diseño: qué se toma de Yogurt
+
+Tomar:
+
+- Ventana **frameless** con `titleBarStyle: 'hidden'` +
+  `titleBarOverlay` (los botones nativos se dibujan sobre la barra de la app),
+  52 px de alto, `autoHideMenuBar`.
+- Barra lateral de 240 px con buscador arriba, secciones, y pie inferior
+  (versión / logs). Colapsable con `Ctrl+Shift+S`.
+- Sistema de tokens CSS: superficies neutras (`--bg`, `--chrome`, `--card`,
+  `--float`), tinta (`--ink`, `--heading`, `--written`, `--muted`), `--line`,
+  **acento `#6F3000`**, `--shadow`, `--shadow-soft`, duraciones `120/180/240 ms`
+  y curvas `cubic-bezier(.23,1,.32,1)`.
+- Tema claro + oscuro por `prefers-color-scheme`, sin selector manual en v1.
+- Toolbar con breadcrumb + acciones a la derecha; contenido con scroll interno
+  (la ventana nunca hace scroll de página).
+- Tipografía del sistema (`Segoe UI` en Windows), 13 px, `letter-spacing -.012em`.
+- Paleta de componentes: botón fantasma, pill de estado, tarjetas, tablas de
+  filas con hover, diálogos modales con `aria-modal`, toasts, skeletons.
+- Patrones de proceso: `electron-vite` (main/preload/renderer), preload con
+  `contextBridge` y API tipada en `src/shared/`, ventana sin `nodeIntegration`,
+  CSP estricta en build, `will-navigate` bloqueado, `requestSingleInstanceLock`.
+- Tooling: TypeScript estricto, `vitest` para lógica pura, `playwright` para
+  e2e con backend falso (`YOGURT_FAKE=1` → aquí `MEIK_FAKE=1`).
+
+No tomar (no aplica al producto):
+
+- `node-llama-cpp`, Tiptap, editor de notas, agenda, carpetas, companion,
+  actualizador `electron-updater`, i18n de 30 locales, fricción de onboarding
+  larga. El idioma de la UI es **español**, con las mismas cadenas que hoy usa
+  la app Tkinter.
+
+## Identidad visual: Quique
+
+La aplicación se llama **Quique** (vendor: Meik Labs). Ya existe el activo de
+marca en el repositorio:
+
+- `quique-logo.svg` — 2048×2048, vectorial, ya usa `#6f3000` como relleno
+  principal (tejón/honey badger en marrón, negro y blanco).
+- `quique-logo.jpg` — raster con fondo blanco; sirve para documentación, no
+  para iconos con transparencia.
+
+Paleta derivada del logo, con el contraste calculado (WCAG sobre los tokens de
+superficie de Yogurt):
+
+| Token | Claro | Contraste | Oscuro | Contraste |
+|---|---|---|---|---|
+| `--accent` (texto/acción sobre fondo) | `#6F3000` | 10.01:1 sobre `#FFFFFF`, 9.26:1 sobre `#F6F6F6` | `#C4956F` | 6.45:1 sobre `#1B1B1D` |
+| `--primary` (relleno de botón) + `--primary-ink` | `#6F3000` + `#FFFFFF` | 10.01:1 | `#C4956F` + `#1B1B1D` | 6.45:1 |
+| `--primary-hover` | `#662C00` | — | `#D2A581` | — |
+| `--accent-soft` (selección, chips) | `#F1EAE6` | — | `#2E231C` | — |
+| `--danger` | `#B63C4D` (el de Yogurt) | 5.61:1 sobre blanco | `#F098A5` | 7.98:1 sobre `#1B1B1D` |
+
+Derivados de los activos:
+
+1. `desktop/build/icon.ico` multirresolución (16/24/32/48/64/128/256) exportado
+   del SVG con fondo transparente, para la ventana, la barra de tareas y el
+   instalador NSIS.
+2. `desktop/resources/logo.svg` (copia del original) para la cabecera de la
+   barra lateral y la pantalla de onboarding.
+3. `desktop/resources/tray.ico` (16/32) si se añade bandeja en una fase
+   posterior.
+4. Glyph monocromo para el estado de grabación de `CompactRecording`: se dibuja
+   con `currentColor` a partir del contorno del SVG, no se incrusta el raster.
+
+`productName: Quique`, mientras `appId` y `AppUserModelID` se mantienen en
+`com.meiklabs.transcriptor` / `MeikLabs.Transcriptor` para que la app siga
+agrupada en la barra de tareas junto a las instalaciones existentes.
+
+## Decisión de arquitectura
+
+### Backend Python como *sidecar* con JSON-lines sobre stdio
+
+```
+Electron main  ──spawn──▶  python -u meik_daemon.py   (proceso hijo, largo)
+     ▲                            │
+     │  1 JSON por línea (stdin → comandos)
+     │  1 JSON por línea (stdout → eventos)
+     │                            ▼
+ IPC tipado                core/audio_recorder.py
+     │                     core/transcriber.py
+     ▼                     core/summarizer.py
+ Renderer (React)          core/audio_optimizer.py
+```
+
+Por qué:
+
+- Reutiliza `core/` sin tocar ASR, WASAPI ni proveedores: cero riesgo de
+  regresión en la captura.
+- El proceso hijo aísla fallos de CUDA/torch/FFmpeg: si muere, la UI sigue y
+  muestra un estado explícito en vez de desaparecer.
+- `stdout` reservado a JSON ⇒ protocolo trivial de parsear, sin dependencias
+  nuevas (no hace falta FastAPI/uvicorn ni puertos TCP, que además chocarían
+  con firewall corporativo).
+- Streaming natural para medidores a 4 Hz y progreso de transcripción.
+
+Alternativas descartadas:
+
+| Opción | Por qué no |
+|---|---|
+| Reimplementar captura/ASR en Node | Duplicaría WASAPI loopback + Whisper + pyannote; inviable |
+| Server HTTP local (FastAPI) | Puerto, CORS, vida del proceso, firewall; no aporta sobre stdio |
+| `child_process` por comando | La grabación vive en memoria del proceso; imposible con procesos efímeros |
+| `pywebview` / Tauri | El usuario pidió Electron y Yogurt es Electron |
+
+### Convivencia con la GUI Tkinter
+
+- La rama `graba` pasa a llamarse `legacy`: esa línea queda como la versión
+  Tkinter. La UI Tkinter **se conserva** hasta alcanzar paridad, pero **se
+  renombra su entrada**: `--gui` pasa a lanzar la interfaz Electron y Tkinter
+  queda detrás de `--legacy-gui`. Es un rename de superficie:
+  `run_gui(config)` y `MeetingControlApp` no cambian.
+  Afecta a `tests/test_meeting_gui.py::test_gui_flag_is_available_without_changing_cli_default`,
+  que hoy hace `parse_args("--gui").gui is True` y pasará a comprobar
+  `--legacy-gui`; y al README, que documenta `python main.py --gui`.
+- Se extrae el pipeline de reunión a `core/meeting_session.py` (sin Tk) y
+  `meeting_gui.py` pasa a ser un adaptador. Los tests actuales parchean
+  `meeting_gui.FasterWhisperTranscriber`, `meeting_gui.MeetingSummarizer` y
+  `app._optimize_audio_after_processing`, así que el adaptador debe **pasar
+  esos símbolos del módulo como argumentos en tiempo de llamada** (resolución
+  dinámica de globals) y re-exportar los dataclasses de mensaje desde
+  `meeting_gui`. Verificación: suite de 85 tests verde **sin modificar tests**.
+- Al cerrar la Fase 10, `meeting_gui.py` queda en el repositorio como legado
+  documentado (sin borrar), y README indica `--legacy-gui` para abrirlo.
+
+## Estructura de archivos propuesta
+
+Python (raíz, junto a `main.py`):
+
+```
+core/meetings.py           # MeetingEntry, list_meetings, saved_meeting_audio,
+                           # derive_meeting_title, format_meeting_duration, format_elapsed
+core/meeting_events.py     # dataclasses de mensajes (movidas desde meeting_gui)
+core/meeting_session.py    # pipeline: stop → captura → transcribir → informe → MP3
+core/file_transcription.py # audio/video suelto → txt|srt|vtt|json (sobre core/transcriber)
+meik_daemon.py             # servidor JSON-lines (stdin/stdout), workers y estado
+```
+
+Electron:
+
+```
+desktop/
+  package.json
+  electron.vite.config.ts
+  electron-builder.yml
+  tsconfig.json
+  playwright.config.ts
+  vitest.config.ts
+  build/            # icon.ico multirresolución (desde quique-logo.svg), recursos de instalador
+  resources/        # quique-logo.svg, logo.svg de la barra lateral, iconos de ventana/bandeja
+  src/
+    main/
+      index.ts           # ciclo de vida, instancia única, arranque del backend
+      window.ts          # BrowserWindow + windowChrome (hidden + overlay)
+      compact.ts         # ventana compacta de grabación (alwaysOnTop, frameless)
+      backend.ts         # spawn, framing JSON-lines, restart con backoff, handshake
+      ipc.ts             # canales tipados renderer ⇄ daemon (allowlist)
+      audioProtocol.ts   # protocolo meik-audio:// con Range para el reproductor
+      paths.ts           # raíz del proyecto, python del venv, logs, outputs
+      menu.ts            # menú mínimo + atajos
+      log.ts
+    preload/
+      index.ts           # contextBridge: window.meik (tipado, sin Node)
+    renderer/
+      index.html
+      src/
+        main.tsx
+        App.tsx
+        styles/tokens.css, styles.css
+        components/  Button Card Meter Timer StatusPill Tabs Dialog ConfirmDialog
+                     Toast Select Switch SearchDialog EmptyState Skeleton
+                     Sidebar Toolbar AudioPlayer ListRow
+        screens/     Capture Meetings MeetingDetail Transcribe Glossary Settings
+                     Onboarding CompactRecording
+        state/       useBackend captureStore meetingsStore glossaryStore
+        lib/         format.ts dbfs.ts protocol.ts search.ts
+    shared/
+      protocol.ts        # tipos de comandos/eventos (única fuente de verdad TS)
+      types.ts           # MeetingEntry, DeviceOption, OptimizationReport…
+  test/                  # vitest: protocolo, formato, reducers, búsqueda
+  e2e/                   # playwright con MEIK_FAKE=1
+```
+
+## Protocolo `meik/1`
+
+Un objeto JSON por línea, UTF-8, sin `\n` embebidos. `stdout` **sólo** lleva
+protocolo; logs y trazas van a `stderr` y al archivo de `configure_logging()`.
+
+Comandos (renderer → main → daemon):
+
+| comando | payload | respuesta |
+|---|---|---|
+| `hello` | `{"protocol":1}` | evento `ready` |
+| `state.get` | — | evento `state` |
+| `devices.list` | — | evento `devices` |
+| `capture.start` | `{"loopbackIndex":14,"loopbackName":"AirPods","micIndex":7,"options":{"summary":true,"cleanup":true,"silenceStop":true,"voicePrompt":true}}` | evento `capture.started` |
+| `capture.stop` | — | `capture.saved` → `processing`… → `meeting.complete` |
+| `capture.voiceAnswer` | `{"continue":true}` | — |
+| `meetings.list` | — | evento `meetings` |
+| `meetings.read` | `{"dir":"20261126_091017","kind":"transcript\|improved\|report\|analysis"}` | evento `document` |
+| `meetings.rename` | `{"dir":"…","title":"…"}` | evento `meetings` |
+| `meetings.transcribe` | `{"dir":"…"}` | `transcribe.complete` / `failed` |
+| `meetings.optimize` | `{"dir":"…"}` | `optimize.complete` / `failed` |
+| `meetings.search` | `{"query":"…"}` | evento `search` (título + texto de transcripciones) |
+| `glossary.list` | — | evento `glossary` |
+| `glossary.save` | `{"entries":[{"term":"OKR","replacement":"…"}]}` | evento `glossary` |
+| `files.transcribe` | `{"path":"C:/…/video.mp4","model":"large-v3","format":"srt","outputDir":"…","language":"es"}` | `files.progress` → `files.complete` |
+| `settings.get` | — | evento `settings` |
+| `app.quit` | — | cierre ordenado |
+
+Eventos (daemon → main → renderer):
+
+| evento | payload |
+|---|---|
+| `ready` | `{"protocol":1,"appVersion":"…","python":"3.13.14","capabilities":{"loopback":"wasapi","diarization":true,"cleanup":true}}` |
+| `state` | `{"state":"idle\|starting\|recording\|stopping\|processing\|complete\|error","title":"…","detail":"…"}` |
+| `devices` | `{"loopback":[{index,name,label}],"microphones":[…],"selected":{"loopbackIndex":…,"micIndex":…}}` |
+| `capture.started` | `{"systemName":"AirPods","outputDir":"outputs/20261126_091017"}` |
+| `capture.levels` | `{"elapsed":312.4,"system":0.031,"microphone":0.004}` — 4 Hz |
+| `capture.notices` | `{"silenceSeconds":…,"stalledSeconds":…,"voiceSilenceSeconds":…,"freeDiskGb":…,"warning":"…"}` |
+| `capture.saved` | `{"audioPath":"…","warnings":["…"]}` |
+| `processing` | `{"phase":"transcribing\|summarizing\|optimizing","title":"TRANSCRIBIENDO","detail":"…"}` |
+| `progress` | `{"processedSeconds":…,"totalSeconds":…}` |
+| `meeting.complete` | `{"outputDir":"…","transcript":"…","report":"…","analysis":"…","optimization":{"converted":[],"warnings":[]}}` |
+| `failed` | `{"message":"…","optimization":{…}}` |
+| `optimize.complete` | `{"outputDir":"…","optimization":{…}}` |
+| `transcribe.complete` | `{"outputDir":"…","transcript":"…"}` |
+| `files.progress` | `{"processedSeconds":…,"totalSeconds":…,"stage":"extracting\|transcribing"}` |
+| `files.complete` | `{"output":"C:/…/video.txt","format":"srt","text":"…preview…"}` |
+| `voice.prompt` | `{"silenceSeconds":…}` |
+| `meetings` / `glossary` / `document` / `settings` / `search` | ver comandos |
+
+Reglas de implementación:
+
+- Estado de la sesión idéntico al de Tkinter (`idle`, `starting`, `recording`,
+  `stopping`, `processing`, `complete`, `error`) con las mismas guardas:
+  no se puede iniciar dos veces, no se puede optimizar durante captura o
+  procesamiento, los combos de dispositivo se bloquean al grabar.
+- El hilo de UI/emisor no bloquea: los workers son `threading.Thread` y emiten
+  eventos serializados a una cola que un hilo escritor drena.
+- `meik_daemon.py --fake`: emite niveles sintéticos, completa en segundos y no
+  abre dispositivos. Habilita desarrollo de UI y e2e sin GPU ni micrófono.
+
+## Fases de trabajo
+
+### Fase 0 — Preparación (0,5 día)
+
+1. Ramas: `graba` renombrada a `legacy` (queda como línea de la GUI Tkinter) y
+   `quique` creada desde ella para todo el trabajo del frontend. La rama remota
+   sigue llamándose `origin/graba` hasta que se decida publicar `legacy`.
+2. Registrar línea base: `python -m unittest discover -s tests` (85 OK),
+   `ruff`, `mypy`.
+3. Añadir a `.gitignore`: `desktop/node_modules/`, `desktop/out/`,
+   `desktop/dist/`, `desktop/test-results/`.
+4. Mover `quique-logo.svg` y `quique-logo.jpg` a `desktop/resources/` (el SVG es
+   el original de marca; el JPG sólo se usa en documentación).
+
+### Fase 1 — Extracción del núcleo sin UI (1,5–2 días)
+
+1. `core/meetings.py`: mover `MeetingEntry`, `list_meetings`,
+   `saved_meeting_audio`, `derive_meeting_title`, `format_meeting_duration`,
+   `format_elapsed`, `MEETING_TITLE_FILENAME` desde `meeting_gui.py`; re-importar
+   en `meeting_gui` para no romper `tests/test_meeting_gui.py`.
+2. `core/meeting_events.py`: mover los dataclasses de mensaje; re-exportar en
+   `meeting_gui` (mismos objetos de clase ⇒ `isinstance` sigue valiendo).
+3. `core/meeting_session.py`: `MeetingSession` con el pipeline exacto de
+   `_process_recording_worker` (captura → warnings → transcribir → limpieza →
+   informe → análisis → optimizar) recibiendo `transcriber_factory`,
+   `summarizer_factory`, `optimize` y `emit` como argumentos.
+4. `meeting_gui._process_recording_worker` delega en `MeetingSession` pasando
+   `FasterWhisperTranscriber`, `MeetingSummarizer` y
+   `self._optimize_audio_after_processing` (resueltos en la llamada, para que
+   los `mock.patch` de los tests sigan interceptando).
+5. Verificación: suite completa verde sin tocar tests; prueba manual corta de
+   grabación con la GUI Tk.
+
+### Fase 2 — Daemon `meik_daemon.py` (2 días)
+
+1. Bucle de lectura de `stdin` (línea a línea), despacho de comandos a un
+   `MeetingDaemon` que envuelve `MeetingAudioRecorder`, `MeetingSession`,
+   `CaptureWatch`/`CaptureSnapshot` y el glosario.
+2. Emisor `stdout` con lock; `_force_utf8_console()` obligatorio;
+   `logging` a `stderr` y archivo.
+3. Hilo de estado en vivo a 4 Hz (`capture.levels`, `capture.notices`) y
+   hilo de progreso de transcripción vía `transcriber.on_progress`.
+4. Pregunta de voz (`voice.prompt`) y auto-stop: reutilizar `CaptureWatch` y
+   `_apply_capture_decision` sin Tk (devolviendo eventos en vez de abrir
+   diálogos).
+5. `--fake` y `--selftest` (arranca, lista dispositivos, emite `ready`, sale).
+6. Tests nuevos: framing, comandos desconocidos, guardas de estado, `--fake`
+   completo, `stdout` sin ruido (assert de que toda línea parsea como JSON).
+7. Verificación manual: `echo '{"cmd":"hello"}' | python meik_daemon.py`.
+
+### Fase 3 — Esqueleto Electron (1,5 días)
+
+1. `desktop/package.json` con `electron-vite`, `electron`, `electron-builder`,
+   React 19, TypeScript 5, Tailwind 4, `motion`, `vitest`, `@playwright/test`.
+2. `electron.vite.config.ts` copiando el patrón de Yogurt: main con
+   `externalizeDeps`, preload CJS, renderer con plugin React + Tailwind y CSP
+   estricta en build.
+3. `main/index.ts`: instancia única, `app.setAppUserModelId('MeikLabs.Transcriptor')`
+   (mismo id que Tk para agrupar en la barra de tareas), ventana con
+   `windowChrome`, `productName: Quique`, restaurar bounds, `will-navigate`
+   bloqueado.
+4. `main/backend.ts`: resolver intérprete (`MEIK_PYTHON` →
+   `.venv\Scripts\python.exe` → `venv\Scripts\python.exe` → `python`),
+   `spawn` con `cwd` raíz del proyecto, handshake `hello/ready` con timeout,
+   buffer de líneas, restart con backoff, kill ordenado al cerrar.
+5. `preload/index.ts` + `shared/protocol.ts`: `window.meik.invoke(cmd, payload)`
+   y `window.meik.on(event, cb)` con allowlist de tipos.
+6. Pantalla `Onboarding` cuando no hay Python válido o el handshake falla, con
+   el log y el comando exacto a ejecutar.
+7. Verificación: `pnpm dev` abre ventana, `hello` responde, cerrar mata el
+   proceso hijo (comprobar en Administrador de tareas).
+
+### Fase 4 — Sistema de diseño (1,5 días)
+
+1. `styles/tokens.css`: trasladar los tokens de Yogurt (`--bg`, `--chrome`,
+   `--card`, `--float`, `--ink`, `--muted`, `--line`, `--shadow`, duraciones y
+   curvas) con el bloque claro/oscuro y `@theme inline` de Tailwind, aplicando
+   los valores de la paleta Quique de arriba.
+2. Componentes base con estados de foco visibles y `aria` correctos:
+   `Button` (primary/secondary/ghost/danger, altura 30 px), `Card`, `Tabs`,
+   `StatusPill`, `Dialog`, `ConfirmDialog`, `Toast`, `Select`, `Switch`,
+   `EmptyState`, `Skeleton`, `SearchDialog` (Ctrl+K).
+3. `Sidebar` + `Toolbar` replicando `Workspace.tsx`: logo `quique-logo.svg`,
+   buscador, navegación, pie con versión/ruta de logs, colapso con Ctrl+Shift+S,
+   `-webkit-app-region`.
+4. Exportar `icon.ico` (multirresolución) y `logo.svg` a `desktop/build` y
+   `desktop/resources`; verificar el icono en ventana, Alt-Tab y barra de tareas.
+5. Verificación: página de estilo temporal (o Storybook mínimo vía ruta `/dev`)
+   con los componentes en claro y oscuro, y contraste medido en los pares
+   críticos (texto sobre `--bg`, `--card`, `--accent-soft` y botón primario).
+
+### Fase 5 — Pantalla Captura (2 días)
+
+1. Cabecera con estado (`LISTO PARA GRABAR`, `GRABANDO`, `TRANSCRIBIENDO`…) y
+   temporizador grande `HH:MM:SS` con `font-variant-numeric: tabular-nums`.
+2. Tarjeta **Fuentes de audio**: dos `Select` (salida de reunión / micrófono) +
+   botón "Actualizar dispositivos" (evento `devices`).
+3. Dos medidores: barra por canal con `dBFS` numérico, animación suave desde
+   `capture.levels` (interpolar entre paquetes de 250 ms), color de aviso bajo
+   `SILENCE_PEAK`/`VERY_LOW_PEAK` (importar umbrales desde el daemon vía
+   `settings`, no duplicarlos a mano).
+4. Opciones: resumen, transcripción mejorada (oculta si proveedor = Google),
+   auto-stop por silencio, pregunta de voz — reproducir la lógica de
+   `_supports_transcript_cleanup`.
+5. Avisos: canal silencioso, loopback estancado, sin voz, disco bajo, tope de
+   duración, auto-stop ejecutado, warnings de post-captura.
+6. Acciones: **Iniciar grabación** / **Detener y procesar** /
+   **Abrir carpeta de resultados**, con las mismas guardas de estado.
+7. `CompactRecording` (ventana 320×116, frameless, `alwaysOnTop`, sin foco):
+   se muestra al minimizar durante `recording`, con tiempo, barras, botón
+   "Volver". Cerrada al detener, restaurar o cerrar la app.
+8. Diálogo "¿Continúa la reunión?" con **Sí** / **Detener y procesar**.
+9. Verificación: grabación sintética real (10 s) → WAV/MP3 + transcripción;
+   minimizar/restaurar repetido sin ventanas huérfanas.
+
+### Fase 6 — Biblioteca de reuniones (2,5 días)
+
+1. `meetings.list` → lista con fecha, título derivado, duración formateada,
+   indicadores (informe sí/no, MP3 sí/WAV).
+2. Buscador (Ctrl+K) con filtro por título/fecha y `meetings.search` para texto
+   dentro de las transcripciones.
+3. Detalle con pestañas: **Transcripción**, **Mejorada** (si existe),
+   **Informe**, **Análisis**; render de Markdown (react-markdown + GFM) con la
+   tipografía `--written`/`--heading` de Yogurt.
+4. Reproductor de audio con `<audio>` sobre protocolo `meik-audio://`
+   (`protocol.handle` + soporte de `Range` para seek en MP3 de 20–40 MB),
+   play/pause, tiempo y scrub.
+5. Acciones: renombrar (diálogo), **Transcribir audio** (si falta transcripción),
+   **Optimizar / Reintentar MP3** (con confirmación y bloqueo durante captura),
+   **Abrir carpeta**, copiar transcripción.
+6. Verificación: sobre `outputs/20261126_091017` y `outputs/20261120_083348`
+   reales; y sobre una carpeta sin informe, sin MP3 y sin transcripción.
+
+### Fase 7 — Transcribir archivo (1,5 días)
+
+1. `core/file_transcription.py`:
+   - detección de formato con `VIDEO_FORMATS`/`AUDIO_FORMATS`;
+   - extracción de audio del video con FFmpeg (`_ffmpeg_executable()` de
+     `core/transcriber.py`), a WAV temporal;
+   - transcripción con `FasterWhisperTranscriber.transcribe()` (mismo modelo,
+     dispositivo y glosario que las reuniones, en lugar del paquete `whisper`
+     que usa `transcriptor.py`);
+   - escritura de `txt|srt|vtt|json` reutilizando los formateadores de
+     `transcriptor.py` (`format_timestamp`, `write_srt`, `write_vtt`,
+     `write_json`), sin importar `whisper`.
+2. Comando `files.transcribe` en el daemon con `on_progress` (minutos
+   procesados / total) y eventos `files.progress` / `files.complete`.
+3. Pantalla **Transcribir**: zona de arrastrar y soltar + `dialog.showOpenDialog`
+   en main (el daemon sólo recibe rutas), selector de modelo, formato de salida,
+   carpeta destino (por defecto la del archivo), idioma, botón **Transcribir**,
+   progreso y vista previa del resultado con "Abrir archivo" / "Mostrar en
+   carpeta".
+4. `transcriptor.py` se conserva como CLI legado, igual que la GUI Tkinter.
+5. Verificación: un `.mp4` real (por ejemplo el `WhatsApp Audio … .mp4` del
+   repo) a `srt` y a `txt`; un `.mp3` a `json`; archivo no soportado muestra
+   error claro sin dejar temporales.
+
+### Fase 8 — Glosario y Ajustes (1,5 días)
+
+1. Glosario: tabla de términos/reemplazos, añadir/editar/eliminar, guardar con
+   `glossary.save` (`save_glossary_entries`), aviso de cambios sin guardar,
+   resumen de cuántas entradas alimentan el prompt.
+2. Ajustes: lectura de configuración efectiva (`AppConfig`: raíz de salida,
+   proveedor, modelos, idioma, modelo Whisper, dispositivo/cómputo,
+   umbrales), ruta del log y botón "Abrir log". En v1 **sólo lectura** +
+   "Abrir `.env`" en el editor; escribir `.env` queda para una fase posterior.
+3. Verificación: alta/baja de término reflejada en `whisper_glossary.txt`;
+   ajustes coinciden con `.env`.
+
+### Fase 9 — Empaquetado (2–3 días)
+
+1. `electron-builder.yml` para Windows: NSIS x64, `productName: Quique`,
+   `appId: com.meiklabs.transcriptor`, `icon: build/icon.ico`, atajos,
+   `output: dist`.
+2. `extraResources`: el árbol Python mínimo (`core/`, `meik_daemon.py`,
+   `whisper_glossary.txt`, `.env.example`).
+3. Empaquetado de Python — **decidido: v1 con venv local**:
+   - **v1 (alcance actual)**: el instalador trae Electron y el código Python,
+     pero requiere un venv con `requirements*.txt` en una ruta configurable
+     (`MEIK_PYTHON`). Onboarding lo explica con el comando exacto y valida que
+     `faster-whisper`, `torch` y `sounddevice` importen. Evita un instalador
+     de 4 GB.
+   - **v2 (fuera de alcance, sólo anotada)**: `PyInstaller --onedir` del daemon
+     (torch + faster-whisper + FFmpeg con `libmp3lame`) como
+     `extraResources/bin/meik-daemon.exe`. Se medirá tamaño y tiempo de
+     arranque antes de comprometerse.
+4. FFmpeg: mantener la dependencia externa documentada (`libmp3lame` en PATH)
+   y detectarla en Ajustes, igual que hoy.
+5. Verificación: instalación en carpeta limpia, primer arranque, grabación
+   corta, informe y MP3.
+
+### Fase 10 — CI, documentación y retiro de Tk (1 día)
+
+1. `.github/workflows/desktop.yml` (windows-latest): `pnpm -C desktop install
+   --frozen-lockfile`, `typecheck`, `vitest run`, `electron-vite build`.
+   e2e Playwright en workflow manual/nocturno.
+2. README: nueva sección "Interfaz de escritorio (Electron)" con requisitos,
+   `pnpm dev`, `pnpm build`, y nota de que el motor sigue siendo Python.
+3. Actualizar `PLAN_MEJORAS_UI.md` (la frase "no se distribuye un instalador"
+   deja de ser cierta) y este documento con el progreso real.
+4. `main.py`: `--gui` abre Electron si está construido, `--legacy-gui` mantiene
+   Tkinter. Marcar `meeting_gui.py` como legado sin borrarlo todavía.
+
+## Paridad funcional (matriz de aceptación)
+
+| Función actual en Tkinter | Pantalla nueva |
+|---|---|
+| Elegir salida WASAPI y micrófono | Captura → Fuentes de audio |
+| Medidores en vivo + dBFS | Captura → medidores |
+| Temporizador y estado de fase | Captura → cabecera |
+| Checkboxes resumen/mejorada/auto-stop/pregunta de voz | Captura → opciones |
+| Avisos de silencio, estancamiento, disco, tope | Captura → avisos |
+| Iniciar / Detener y procesar | Captura → acciones |
+| Popup al minimizar con tiempo | `CompactRecording` |
+| Diálogo "¿Continúa la reunión?" | Diálogo |
+| Lista de reuniones con duración | Reuniones |
+| Ver transcripción / mejorada / informe / análisis | Detalle por pestañas |
+| Renombrar reunión | Reuniones → diálogo |
+| Transcribir audio pendiente | Reuniones → acción |
+| Optimizar / Reintentar MP3 | Reuniones → acción con confirmación |
+| Abrir carpeta de resultados | Captura y Reuniones |
+| CRUD de glosario | Glosario |
+| Abrir transcripción/informe con la app del sistema | Detalle → abrir externo |
+| `python transcriptor.py video.mp4 --format srt` | Transcribir archivo |
+
+## Riesgos y mitigaciones
+
+| Riesgo | Prob. / impacto | Mitigación | Verificación |
+|---|---|---|---|
+| Un `print` del motor corrompe el protocolo | Media / Alta | `stdout` reservado; logs a `stderr`+archivo; test que parsea todas las líneas | Test de framing con `--fake` |
+| El daemon muere por CUDA/torch y se pierde la sesión | Media / Alta | Proceso separado, reinicio con backoff, estado `error` visible, los archivos ya escritos quedan en `outputs/` | Matar el proceso a mitad de transcripción |
+| Dos grabadores simultáneos (Tk + Electron) | Baja / Crítica | `acquire_single_instance()` compartido + `requestSingleInstanceLock()` de Electron | Abrir ambas y comprobar el bloqueo |
+| Regresión en la GUI Tkinter al extraer el pipeline | Media / Alta | Re-exportar símbolos, DI en tiempo de llamada, no tocar tests | Suite de 85 tests verde |
+| Transcripción larga sin cancelar (no existe cancel en `transcriber.py`) | Alta / Media | Progreso + tiempo transcurrido + estado explícito; cancelación real como mejora posterior en `core/` | Grabación de 30 min |
+| Instalador gigante por torch/whisper | Alta / Media | v1 sin empaquetar Python; v2 con medición previa | Medir `dist/` |
+| MP3 de 40 MB bloquea la UI al abrir | Media / Media | Protocolo `meik-audio://` con `Range`, `preload="metadata"` | Abrir `meeting_audio.mp3` real |
+| Electron sin endurecer (XSS vía Markdown del informe) | Media / Alta | `contextIsolation`, sin `nodeIntegration`, CSP, sanitizar HTML del Markdown, `will-navigate` bloqueado | Revisión con `security-review` |
+| Dependencia de FFmpeg en una instalación limpia | Media / Alta | Detección en Ajustes + aviso al optimizar; WAV se conserva (comportamiento actual) | Instalación sin FFmpeg |
+| El usuario abre el proyecto desde otra ruta y el daemon usa otro `cwd` | Media / Media | `cwd` explícito = raíz del proyecto; raíz de salida desde `AppConfig` | Mover carpeta y reabrir |
+
+## Criterios de aceptación
+
+- `pnpm --dir desktop dev` abre la ventana con barra lateral y funciona con el
+  motor real, sin tocar `core/` salvo lo descrito en la Fase 1.
+- Grabar, detener y procesar produce `transcript_raw.md`, informe, análisis y
+  MP3 exactamente como la GUI actual, con los mismos nombres de archivo.
+- Los medidores reflejan señal real; un canal silencioso produce el mismo aviso
+  que hoy.
+- Minimizar durante la grabación muestra la ventana compacta; restaurar,
+  detener o cerrar no deja ventanas huérfanas.
+- Reuniones lista MP3 nuevos y WAV heredados con su duración; el detalle
+  reproduce el audio con seek y muestra las cuatro pestañas cuando existen.
+- Renombrar, transcribir y optimizar respetan las guardas de estado actuales.
+- El glosario editado en la UI es el mismo archivo que recibe Whisper.
+- Transcribir un archivo produce el formato elegido en la carpeta elegida, sin
+  temporales huérfanos, y un formato no soportado falla con un mensaje claro.
+- La app se identifica como **Quique**, con el logo del tejón y el acento
+  `#6F3000` en la ventana, el icono y el instalador.
+- `python -m unittest discover -s tests`, `ruff` y `mypy` siguen verdes, más
+  los tests nuevos del daemon y de la UI.
+- La app aparece agrupada bajo su icono en la barra de tareas de Windows.
+
+## Orden recomendado y esfuerzo
+
+| # | Fase | Días |
+|---|---|---|
+| 0 | Preparación (rama `quique`) | 0,5 |
+| 1 | Núcleo sin UI | 1,5–2 |
+| 2 | Daemon | 2 |
+| 3 | Esqueleto Electron | 1,5 |
+| 4 | Sistema de diseño | 1,5 |
+| 5 | Captura | 2 |
+| 6 | Reuniones | 2,5 |
+| 7 | Transcribir archivo | 1,5 |
+| 8 | Glosario y Ajustes | 1,5 |
+| 9 | Empaquetado | 2–3 |
+| 10 | CI y docs | 1 |
+| | **Total** | **~17,5–20 días** |
+
+Las fases 1–2 no cambian nada visible y desbloquean todo lo demás; conviene
+cerrarlas y verificarlas antes de escribir la primera pantalla. La sección
+Transcribir (Fase 7) puede moverse antes de Reuniones si se quiere una victoria
+temprana: depende sólo de las fases 2, 3 y 4.
+
+## Decisiones tomadas (2026-11-26)
+
+| Decisión | Resuelto |
+|---|---|
+| Rama de trabajo | `graba` renombrada a `legacy`; nuevo trabajo en `quique` |
+| GUI Tkinter | Se mantiene, pero **se renombra su entrada a legado**: `--gui` pasa a lanzar Electron y Tkinter queda detrás de `--legacy-gui` |
+| Empaquetado de Python | v1 con venv local y `MEIK_PYTHON` configurable; sin Python embebido |
+| Transcriptor de archivos | **Sí entra en v1**, como sección "Transcribir" (Fase 7), reimplementado sobre `core/` |
+| Acento visual | `#6F3000`, tomado del logo `quique-logo.svg` |
+| Nombre del producto | **Quique** (vendor Meik Labs) |
+
+Pendiente de confirmar sólo un detalle del rename: si `--gui` debe seguir
+existiendo como alias de Electron (recomendado) o eliminarse en favor de un
+único punto de entrada.
+

@@ -46,7 +46,7 @@ from core.meeting_events import (
     TranscriptionComplete,
     TranscriptionProgress,
 )
-from core.meeting_session import MeetingSession, MeetingSessionOptions
+from core.meeting_session import MeetingSession, MeetingSessionOptions, optimize_meeting_audio
 from core.meetings import (
     MEETING_TITLE_FILENAME,
     MeetingEntry,
@@ -1467,16 +1467,7 @@ class MeetingControlApp:
         return transcriber
 
     def _optimize_audio_after_processing(self, output_dir: Path) -> AudioOptimizationReport:
-        if not any(output_dir.glob("*.wav")):
-            return AudioOptimizationReport(converted=(), warnings=())
-        self._messages.put(
-            ProcessingPhase(
-                "OPTIMIZANDO AUDIO",
-                "Comprimiendo las pistas de audio para reducir el espacio usado...",
-                "optimizing",
-            )
-        )
-        return optimize_wav_files(output_dir)
+        return optimize_meeting_audio(output_dir, self._messages.put)
 
     def _poll_messages(self) -> None:
         try:

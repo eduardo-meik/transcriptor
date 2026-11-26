@@ -26,7 +26,7 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.10"
-files = ["core", "main.py", "meeting_gui.py"]
+files = ["core", "main.py", "meeting_gui.py", "meik_daemon.py"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true

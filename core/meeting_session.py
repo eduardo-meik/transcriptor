@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from core.audio_optimizer import AudioOptimizationReport
+from core.audio_optimizer import AudioOptimizationReport, optimize_wav_files
 from core.capture_quality import (
     audio_drop_warning,
     capture_warnings,
@@ -37,6 +37,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 Emit = Callable[[Any], None]
+
+
+def optimize_meeting_audio(output_dir: Path, emit: Emit) -> AudioOptimizationReport:
+    """Convert the meeting WAVs to MP3, announcing the phase first.
+
+    Skipped when the folder has no WAV left, so a meeting whose audio was
+    already replaced reports nothing instead of a second optimization phase.
+    """
+
+    if not any(output_dir.glob("*.wav")):
+        return AudioOptimizationReport(converted=(), warnings=())
+    emit(
+        ProcessingPhase(
+            "OPTIMIZANDO AUDIO",
+            "Comprimiendo las pistas de audio para reducir el espacio usado...",
+            "optimizing",
+        )
+    )
+    return optimize_wav_files(output_dir)
 
 
 @dataclass(frozen=True)

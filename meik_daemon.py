@@ -758,6 +758,11 @@ class MeetingDaemon:
                     "hasTranscript": entry.transcript_path.is_file(),
                     "hasReport": entry.summary_path is not None,
                     "hasImproved": entry.improved_path is not None,
+                    # The detail builds its tabs from this: reading a document
+                    # that is not there would only produce a failed event.
+                    "hasAnalysis": (directory / DOCUMENT_FILES["analysis"]).is_file(),
+                    # Absolute folder, so the front end never joins paths itself.
+                    "path": str(directory),
                     "audio": mixed.name if mixed is not None else None,
                     "tracks": [path.name for _label, path in tracks if path is not None],
                 }

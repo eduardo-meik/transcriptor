@@ -108,12 +108,15 @@ export interface FailedPayload {
 
 export interface MeetingSummary {
   dir: string
+  /** Absolute folder, so the renderer never joins paths itself. */
+  path: string
   title: string
   date: string
   durationSeconds: number | null
   hasTranscript: boolean
   hasReport: boolean
   hasImproved: boolean
+  hasAnalysis: boolean
   audio: string | null
   tracks: string[]
 }

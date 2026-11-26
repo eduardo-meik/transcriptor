@@ -160,6 +160,8 @@ class DaemonFakeMeetingTests(unittest.TestCase):
         self.assertEqual(len(meetings), 1)
         self.assertTrue(meetings[0]["hasTranscript"])
         self.assertTrue(meetings[0]["hasReport"])
+        self.assertTrue(meetings[0]["hasAnalysis"])
+        self.assertEqual(Path(meetings[0]["path"]), self.output_root / meetings[0]["dir"])
         self.assertIn("Se revisaron las ventas del trimestre", meetings[0]["title"])
 
 

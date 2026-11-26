@@ -69,6 +69,7 @@ desktop/node_modules/
 desktop/out/
 desktop/dist/
 desktop/test-results/
+desktop/playwright-report/
 # The packaging rules above ignore any build/ folder; the icon set lives in
 # desktop/build and is committed on purpose.
 !desktop/build/

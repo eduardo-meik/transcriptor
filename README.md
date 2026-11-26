@@ -57,6 +57,26 @@ it is safe for body text. On the `#1B1B1D` dark surface it only reaches 1.72:1,
 which is why the dark theme uses `#C4956F` (6.45:1) instead of the raw brand
 brown.
 
+## Desktop app (Electron, in progress)
+
+`desktop/` holds the Electron front end. Today it is a shell that starts the
+engine, follows its events and shows what it reports; the Tkinter window below
+is still the window that records and processes meetings.
+
+```bash
+pnpm --dir desktop install
+pnpm --dir desktop dev     # dev server plus Electron
+pnpm --dir desktop build   # out/main, out/preload, out/renderer
+pnpm --dir desktop test    # vitest: framing, interpreter lookup, protocol
+pnpm --dir desktop e2e     # Playwright against the fake engine
+```
+
+Electron spawns `meik_daemon.py` itself. `MEIK_PYTHON` points at a different
+interpreter, `MEIK_ROOT` at another project root, and `MEIK_FAKE=1` runs the
+whole app against synthetic audio and transcripts. If the engine cannot start,
+the window shows the exact command it tried, the way to create the environment
+and the path of the log.
+
 ## Meeting Assistant
 
 The meeting assistant records Windows system audio through an available loopback/stereo-mix capture device and records your microphone as a second stream. When stopped, it mixes both sources into a 16 kHz mono WAV file, transcribes it locally with `faster-whisper`, and can optionally generate a Markdown report through OpenRouter. Only after transcription and report generation finish, the app converts every WAV in the meeting folder to MP3 for storage. It validates each MP3 before removing its WAV source; if conversion or validation fails, the WAV is kept and the app reports a warning.

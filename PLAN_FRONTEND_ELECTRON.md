@@ -403,27 +403,43 @@ Decisiones tomadas al implementarlo:
    que el nombre pasaba la validación); `meeting_path()` ahora rechaza `"."` y
    `".."` explícitamente.
 
-### Fase 3 — Esqueleto Electron (1,5 días)
+### Fase 3 — Esqueleto Electron — **hecha**
 
-1. `desktop/package.json` con `electron-vite`, `electron`, `electron-builder`,
-   React 19, TypeScript 5, Tailwind 4, `motion`, `vitest`, `@playwright/test`.
-2. `electron.vite.config.ts` copiando el patrón de Yogurt: main con
-   `externalizeDeps`, preload CJS, renderer con plugin React + Tailwind y CSP
-   estricta en build.
-3. `main/index.ts`: instancia única, `app.setAppUserModelId('MeikLabs.Transcriptor')`
-   (mismo id que Tk para agrupar en la barra de tareas), ventana con
-   `windowChrome`, `productName: Quique`, restaurar bounds, `will-navigate`
-   bloqueado.
-4. `main/backend.ts`: resolver intérprete (`MEIK_PYTHON` →
-   `.venv\Scripts\python.exe` → `venv\Scripts\python.exe` → `python`),
-   `spawn` con `cwd` raíz del proyecto, handshake `hello/ready` con timeout,
-   buffer de líneas, restart con backoff, kill ordenado al cerrar.
-5. `preload/index.ts` + `shared/protocol.ts`: `window.meik.invoke(cmd, payload)`
-   y `window.meik.on(event, cb)` con allowlist de tipos.
-6. Pantalla `Onboarding` cuando no hay Python válido o el handshake falla, con
-   el log y el comando exacto a ejecutar.
-7. Verificación: `pnpm dev` abre ventana, `hello` responde, cerrar mata el
-   proceso hijo (comprobar en Administrador de tareas).
+1. `desktop/package.json`: `electron-vite` 6, Electron 45, React 19,
+   TypeScript 7, Tailwind 4, `vitest` 5 y `@playwright/test`. **Sin
+   `"type": "module"`**: así main y preload salen como CJS, `__dirname`
+   funciona y Electron carga `out/main/index.js` sin sorpresas. El
+   `pnpm-workspace.yaml` declara `onlyBuiltDependencies` porque pnpm 10 no
+   ejecuta el postinstall de Electron si no se le autoriza.
+2. `electron.vite.config.ts`: React + Tailwind en el renderer y CSP estricta
+   inyectada sólo en build (`default-src 'self'`, sin `connect-src` externo,
+   `media-src meik-audio:` reservado para el reproductor).
+3. `main/index.ts`: instancia única, `setAppUserModelId('MeikLabs.Transcriptor')`,
+   `windowChrome` (barra oculta + overlay del sistema), bounds guardados en
+   `userData/window-state.json`, `will-navigate` y `setWindowOpenHandler`
+   bloqueados.
+4. `main/backend.ts`: resuelve el intérprete (`MEIK_PYTHON` → `.venv` → `venv` →
+   `PATH`), lanza `python -u meik_daemon.py` con `cwd` en la raíz, handshake
+   `hello`→`ready` con timeout de 20 s, framing por líneas, reinicio con
+   backoff (1 s, 2 s, 4 s; 3 intentos) y `stop()` que pide `app.quit`, espera
+   4 s y mata.
+5. `preload/index.ts` + `shared/protocol.ts` + `shared/api.ts`:
+   `window.meik.engine.send(cmd, payload)` y `onEvent(cb)` con allowlist, y
+   `EngineEvent` como unión discriminada para que un `switch` estreche el
+   payload. El e2e comprueba que `ipcRenderer` y `require` **no** existen en el
+   renderer.
+6. Pantalla de error con el comando exacto, el comando para crear el entorno y
+   la ruta del log, más botón de reintento.
+7. Verificación: `tsc` limpio; `electron-vite build` produce main, preload y
+   renderer; **17 tests de vitest** (framing, resolución de intérprete,
+   contrato Python↔TS que compara `COMMAND_NAMES`/`EVENT_NAMES` con el
+   `COMMANDS` y los `self.emit()` de `meik_daemon.py`, y una integración real
+   que arranca el daemon, hace handshake, pide dispositivos y lo cierra);
+   **e2e de Playwright** que abre la ventana, ve «Motor listo», consulta
+   dispositivos y ajustes desde la interfaz y cierra la app.
+8. Hallazgo: al matar Electron a la fuerza no queda ningún `meik_daemon.py`
+   huérfano, porque el daemon ve EOF en `stdin` y sale por `serve()`. No hizo
+   falta ningún mecanismo extra.
 
 ### Fase 4 — Sistema de diseño (1,5 días)
 

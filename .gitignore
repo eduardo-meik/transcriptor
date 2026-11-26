@@ -63,3 +63,13 @@ Thumbs.db
 AEX_audios
 AEX_videos
 AEX_videoCooke
+
+# Desktop app (Electron)
+desktop/node_modules/
+desktop/out/
+desktop/dist/
+desktop/test-results/
+# The packaging rules above ignore any build/ folder; the icon set lives in
+# desktop/build and is committed on purpose.
+!desktop/build/
+!desktop/build/**

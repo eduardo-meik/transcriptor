@@ -1,0 +1,17 @@
+{
+  "name": "quique-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Quique: interfaz de escritorio para el asistente de reuniones de Meik Labs.",
+  "productName": "Quique",
+  "author": "Meik Labs",
+  "license": "MIT",
+  "scripts": {
+    "icons": "node scripts/icons.mjs",
+    "icons:check": "node scripts/icons.mjs --check"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}

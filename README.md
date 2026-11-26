@@ -1,9 +1,61 @@
-# Audio & Video Transcriptor / Meik Labs Meeting Assistant
+<p align="center">
+  <img src="desktop/build/icons/128x128.png" srcset="desktop/build/icons/256x256.png 2x" width="104" alt="Quique">
+</p>
+
+<h1 align="center">Quique</h1>
+
+<p align="center">Local meeting assistant and audio/video transcriptor by Meik Labs.</p>
 
 This workspace now contains two related workflows:
 
 - `transcriptor.py`: the original file-based audio/video transcription CLI.
 - `main.py`: an interactive local meeting assistant for recording, transcribing, and optionally summarizing Microsoft Teams meetings on Windows.
+
+## Brand
+
+The product is **Quique** (Meik Labs). The artwork is a honey badger in the
+brand brown `#6F3000`; every icon in the repository comes from that one file.
+
+| File | Role |
+|---|---|
+| `quique-logo.svg` | Master artwork, 2048×2048, transparent background. Edit only this. |
+| `desktop/build/icon.svg` | App icon: rounded tile with the cropped head. Generated. |
+| `desktop/build/icon.ico` | Windows icon, 16/24/32/48/64/128/256. Generated. |
+| `desktop/build/icon.png` | 1024 px PNG for tooling that cannot read ICO. Generated. |
+| `desktop/build/icons/*.png` | 16 to 1024 px set. Generated. |
+| `desktop/build/logo.svg` | Full illustration, no tile, for the About window and docs. Generated. |
+| `desktop/src/renderer/public/logo.svg` | Same illustration for the app shell. Generated. |
+| `desktop/src/renderer/public/favicon.png` | 32 px favicon. Generated. |
+
+Generated files are committed so a fresh clone builds without running Node, but
+they are never edited by hand. After changing `quique-logo.svg`, regenerate them:
+
+```bash
+pnpm --dir desktop install
+pnpm --dir desktop icons
+```
+
+`pnpm --dir desktop icons:check` fails when a committed asset no longer matches
+the master artwork, so CI can catch a logo change that was not re-exported.
+
+The app icon is the head cropped from the same drawing, not a separate design:
+the full illustration loses all detail below 48 px, while the white crown, black
+mask and brown plate still read at 16 px on both light and dark taskbars. The
+crop is a `viewBox` change on the original paths, and the art is drawn past the
+tile so the straight cut of the crop never shows inside the rounded square.
+
+| Token | Light | Dark | Use |
+|---|---|---|---|
+| `--accent` | `#6F3000` | `#C4956F` | Text, icons and actions on the app background |
+| `--primary` / `--primary-ink` | `#6F3000` / `#FFFFFF` | `#C4956F` / `#1B1B1D` | Filled buttons |
+| `--primary-hover` | `#662C00` | `#D2A581` | Button hover |
+| `--accent-soft` | `#F1EAE6` | `#2E231C` | Selection, chips, subtle highlights |
+| `--danger` | `#B63C4D` | `#F098A5` | Destructive actions and errors |
+
+`#6F3000` reaches 10.01:1 on white and 9.26:1 on the `#F6F6F6` card surface, so
+it is safe for body text. On the `#1B1B1D` dark surface it only reaches 1.72:1,
+which is why the dark theme uses `#C4956F` (6.45:1) instead of the raw brand
+brown.
 
 ## Meeting Assistant
 

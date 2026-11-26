@@ -6,6 +6,7 @@ from unittest import mock
 
 import requests
 
+import core.config as config_module
 from core.config import (
     DEFAULT_OPENROUTER_MODEL,
     AppConfig,
@@ -230,6 +231,24 @@ class MeetingAssistantTests(unittest.TestCase):
             mock.patch.dict(os.environ, {"WHISPER_ENABLE_DIARIZATION": "false"}, clear=True),
         ):
             self.assertFalse(load_config().enable_diarization)
+
+    def test_a_relative_output_root_lands_under_the_project(self):
+        with (
+            mock.patch("core.config.load_dotenv"),
+            mock.patch.dict(os.environ, {"MEIK_OUTPUT_ROOT": "outputs"}, clear=True),
+        ):
+            output_root = load_config().output_root
+
+        self.assertTrue(output_root.is_absolute())
+        self.assertEqual(output_root, config_module.PROJECT_ROOT / "outputs")
+
+    def test_an_absolute_output_root_is_kept(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            with (
+                mock.patch("core.config.load_dotenv"),
+                mock.patch.dict(os.environ, {"MEIK_OUTPUT_ROOT": temporary_dir}, clear=True),
+            ):
+                self.assertEqual(load_config().output_root, Path(temporary_dir))
 
     def test_openrouter_uses_configured_model_and_bearer_key(self):
         response = mock.Mock(status_code=200)

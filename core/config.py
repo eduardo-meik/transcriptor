@@ -203,7 +203,11 @@ def load_config() -> AppConfig:
     # Resolve the output root against the project so results do not land in
     # whatever directory the command happened to be launched from.
     output_root_env = os.getenv("MEIK_OUTPUT_ROOT")
-    output_root = Path(output_root_env).expanduser() if output_root_env else PROJECT_ROOT / "outputs"
+    if output_root_env:
+        configured = Path(output_root_env).expanduser()
+        output_root = configured if configured.is_absolute() else PROJECT_ROOT / configured
+    else:
+        output_root = PROJECT_ROOT / "outputs"
     silence_autostop_minutes = float(os.getenv("MEIK_SILENCE_AUTOSTOP_MINUTES", "10") or "10")
     voice_prompt_minutes = float(os.getenv("MEIK_VOICE_PROMPT_MINUTES", "2") or "2")
     max_recording_hours = float(os.getenv("MEIK_MAX_RECORDING_HOURS", "8") or "8")

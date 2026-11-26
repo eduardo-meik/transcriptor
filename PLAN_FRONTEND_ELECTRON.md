@@ -652,17 +652,32 @@ Decisiones tomadas al implementarlo:
    contra `PROJECT_ROOT`, y el e2e apunta el glosario a un archivo temporal para
    no editar el del repositorio.
 
-### Fase 8 — Glosario y Ajustes (1,5 días)
+### Fase 8 — Glosario y Ajustes — **hecha**
 
-1. Glosario: tabla de términos/reemplazos, añadir/editar/eliminar, guardar con
-   `glossary.save` (`save_glossary_entries`), aviso de cambios sin guardar,
-   resumen de cuántas entradas alimentan el prompt.
-2. Ajustes: lectura de configuración efectiva (`AppConfig`: raíz de salida,
-   proveedor, modelos, idioma, modelo Whisper, dispositivo/cómputo,
-   umbrales), ruta del log y botón "Abrir log". En v1 **sólo lectura** +
-   "Abrir `.env`" en el editor; escribir `.env` queda para una fase posterior.
-3. Verificación: alta/baja de término reflejada en `whisper_glossary.txt`;
-   ajustes coinciden con `.env`.
+1. `screens/Glossary.tsx`: una fila por término, con el término y sus variantes
+   separadas por comas (el formato de `core/config.py`), añadir y eliminar,
+   guardar con `glossary.save` y recargar. El estado se compara con lo último que
+   publicó el motor: la píldora dice **Guardado** o **Cambios sin guardar**, el
+   botón de guardar se desactiva solo y una fila vacía todavía no cuenta como
+   cambio. Avisa de términos repetidos y dice cuántos alimentan el prompt.
+2. `screens/Settings.tsx`: la configuración efectiva en cuatro tarjetas —motor de
+   voz, resumen, umbrales de captura y entorno— con el proveedor, los modelos,
+   los umbrales en minutos y en dBFS, si FFmpeg está disponible, la ruta del log,
+   la versión y el modo (simulado o real). Sólo lectura: **Abrir `.env`**,
+   **Abrir log** y **Reiniciar el motor** para recoger un cambio del archivo.
+   Escribir `.env` desde la ventana queda para más adelante: son proveedores,
+   umbrales y rutas, y un formulario a medio validar es peor que el archivo.
+3. `AppInfo` gana `envPath`, así que la ventana no compone rutas por su cuenta.
+4. Verificación: **2 e2e nuevos**. El del glosario edita, guarda y comprueba el
+   archivo real en disco, dos veces (añadir y eliminar); el de ajustes comprueba
+   que lo que se ve coincide con lo que publica el motor, incluida la raíz de
+   salida efectiva y el modo simulado.
+5. Hallazgo: `Set-Content -Encoding utf8` de PowerShell 5.1 relee el archivo como
+   ANSI y lo reescribe, así que los acentos quedan doblemente codificados (`Ã³`
+   en lugar de `ó`). Se vio en la captura de pantalla del glosario, no en el
+   typecheck, porque para TypeScript sigue siendo una cadena válida. Los archivos
+   de la interfaz se editan con la herramienta de edición o con Python en UTF-8,
+   nunca con `Set-Content`.
 
 ### Fase 9 — Empaquetado (2–3 días)
 

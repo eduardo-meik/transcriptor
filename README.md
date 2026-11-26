@@ -59,14 +59,15 @@ brown.
 
 ## Desktop app (Electron, in progress)
 
-`desktop/` holds the Electron front end, built as Quique. Three screens are live:
-**Captura** picks the two audio sources the engine reports, shows the live meters
-and options, records, and ends with the transcript, report and analysis;
+`desktop/` holds the Electron front end, built as Quique. All five screens are
+live: **Captura** picks the two audio sources the engine reports, shows the live
+meters and options, records, and ends with the transcript, report and analysis;
 **Reuniones** is the library, where each meeting opens with its audio player, its
-Markdown documents in tabs, and the actions that change the folder; and
+Markdown documents in tabs, and the actions that change the folder;
 **Transcribir** takes a loose audio or video file to `txt`, `srt`, `vtt` or
-`json` with the same engine. The Tkinter window below still exists and still
-works.
+`json`; **Glosario** edits the terms that bias the transcription; and **Ajustes**
+shows the effective configuration. The Tkinter window below still exists and
+still works.
 
 ```bash
 pnpm --dir desktop install
@@ -122,6 +123,12 @@ decibels, not on linear amplitude, and take their "silent" and "very quiet"
 thresholds from the engine's `settings.levels`, so a bar never disagrees with a
 warning. `Markdown` maps every element to the tokens instead of using a
 typography plugin, which keeps the palette the single source of colour.
+
+The glossary screen writes the real glossary file, so `WHISPER_GLOSSARY_PATH`
+exists as an override and the e2e points it at a temporary copy. The settings
+screen is deliberately read-only: it shows what the engine is actually using and
+opens `.env` in the editor, because a half-validated form over providers,
+thresholds and paths is worse than the file.
 
 ## Meeting Assistant
 

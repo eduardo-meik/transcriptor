@@ -65,17 +65,31 @@ export interface TextInputProps extends Omit<InputHTMLAttributes<HTMLInputElemen
   value: string
   onChange: (value: string) => void
   hint?: ReactNode
+  /** Hide the label visually but keep it for assistive tech. */
+  hideLabel?: boolean
 }
 
 /** A labelled single-line field; the value is the string, not the event. */
-export function TextInput({ label, value, onChange, hint, className, id, ...props }: TextInputProps) {
+export function TextInput({
+  label,
+  value,
+  onChange,
+  hint,
+  hideLabel = false,
+  className,
+  id,
+  ...props
+}: TextInputProps) {
   const generated = useId()
   const inputId = id ?? generated
   const hintId = hint ? `${inputId}-hint` : undefined
 
   return (
     <div className={cx('min-w-0', className)}>
-      <label htmlFor={inputId} className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
+      <label
+        htmlFor={inputId}
+        className={cx('mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted', hideLabel && 'sr-only')}
+      >
         {label}
       </label>
       <input

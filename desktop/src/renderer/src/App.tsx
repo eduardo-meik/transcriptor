@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { StatusPill, ToastHost } from './components/Feedback'
-import { EmptyState } from './components/Surfaces'
 import { IconBook, IconMeetings, IconMicrophone, IconSettings, IconWave } from './components/Icons'
 import { Shell, useWorkspaceShortcuts, type NavItem } from './components/Navigation'
 import { SearchDialog, type SearchItem } from './components/SearchDialog'
@@ -8,6 +7,9 @@ import { useEngine } from './state/useEngine'
 import { Capture } from './screens/Capture'
 import { Meetings } from './screens/Meetings'
 import { Transcribe } from './screens/Transcribe'
+import { Glossary } from './screens/Glossary'
+import { Settings } from './screens/Settings'
+import { GettingStarted } from './screens/GettingStarted'
 import { formatMeetingDay, matchesMeeting } from './lib/meetings'
 import type { EngineStatus } from '../../shared/protocol'
 
@@ -164,36 +166,17 @@ export function App() {
         }
       >
         {engine.status.kind === 'failed' ? (
-          <div className="mx-auto w-full max-w-[860px] px-6 py-8">
-            <EmptyState
-              icon={<IconSettings />}
-              title="No se pudo iniciar el motor"
-              description={engine.status.message}
-              action={
-                <button
-                  type="button"
-                  onClick={() => void engine.restart()}
-                  className="rounded-lg bg-primary px-3 py-1.5 text-[12.5px] font-medium text-primary-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                >
-                  Reintentar
-                </button>
-              }
-            />
-          </div>
+          <GettingStarted message={engine.status.message} onRetry={() => void engine.restart()} />
         ) : section.id === 'capture' ? (
           <Capture engine={engine} />
         ) : section.id === 'meetings' ? (
           <Meetings engine={engine} openRequest={openRequest} />
         ) : section.id === 'transcribe' ? (
           <Transcribe engine={engine} />
+        ) : section.id === 'glossary' ? (
+          <Glossary engine={engine} />
         ) : (
-          <div className="mx-auto w-full max-w-[860px] px-6 py-8">
-            <EmptyState
-              icon={section.icon}
-              title={`${section.title} llega en la próxima fase`}
-              description={section.description}
-            />
-          </div>
+          <Settings engine={engine} />
         )}
       </Shell>
 

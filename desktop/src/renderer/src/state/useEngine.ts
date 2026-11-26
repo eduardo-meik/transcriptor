@@ -6,12 +6,16 @@ import type {
   CommandName,
   CommandPayloads,
   DevicesPayload,
+  DocumentPayload,
   EngineStatus,
   EventName,
   FailedPayload,
   MeetingCompletePayload,
+  MeetingsPayload,
+  OptimizationReport,
   ProgressPayload,
   ReadyPayload,
+  SearchPayload,
   SettingsPayload,
   StatePayload,
   VoicePromptPayload,
@@ -36,6 +40,11 @@ export interface EngineSnapshot {
   complete: MeetingCompletePayload | null
   lastFailure: FailedPayload | null
   voicePrompt: VoicePromptPayload | null
+  meetings: MeetingsPayload | null
+  document: DocumentPayload | null
+  search: SearchPayload | null
+  transcribeComplete: { outputDir: string; transcript: string } | null
+  optimizeComplete: { outputDir: string; optimization: OptimizationReport } | null
   log: EngineLogEntry[]
   restart: () => Promise<void>
   dismissVoicePrompt: () => void
@@ -62,6 +71,14 @@ export function useEngine(): EngineSnapshot {
   const [complete, setComplete] = useState<MeetingCompletePayload | null>(null)
   const [lastFailure, setLastFailure] = useState<FailedPayload | null>(null)
   const [voicePrompt, setVoicePrompt] = useState<VoicePromptPayload | null>(null)
+  const [meetings, setMeetings] = useState<MeetingsPayload | null>(null)
+  const [document, setDocument] = useState<DocumentPayload | null>(null)
+  const [search, setSearch] = useState<SearchPayload | null>(null)
+  const [transcribeComplete, setTranscribeComplete] = useState<{ outputDir: string; transcript: string } | null>(null)
+  const [optimizeComplete, setOptimizeComplete] = useState<{
+    outputDir: string
+    optimization: OptimizationReport
+  } | null>(null)
   const [log, setLog] = useState<EngineLogEntry[]>([])
   const nextId = useRef(0)
 
@@ -117,6 +134,26 @@ export function useEngine(): EngineSnapshot {
         case 'voice.dismiss':
           setVoicePrompt(null)
           return
+        case 'meetings':
+          setMeetings(frame.payload)
+          append(frame.event, `${frame.payload.meetings.length} reuniones`)
+          return
+        case 'document':
+          setDocument(frame.payload)
+          append(frame.event, `${frame.payload.kind} · ${frame.payload.dir}`)
+          return
+        case 'search':
+          setSearch(frame.payload)
+          append(frame.event, `${frame.payload.results.length} coincidencias`)
+          return
+        case 'transcribe.complete':
+          setTranscribeComplete(frame.payload)
+          append(frame.event, frame.payload.outputDir)
+          return
+        case 'optimize.complete':
+          setOptimizeComplete(frame.payload)
+          append(frame.event, frame.payload.outputDir)
+          return
         case 'failed':
           setLastFailure(frame.payload)
           append(frame.event, frame.payload.message)
@@ -148,6 +185,11 @@ export function useEngine(): EngineSnapshot {
     setComplete(null)
     setLastFailure(null)
     setVoicePrompt(null)
+    setMeetings(null)
+    setDocument(null)
+    setSearch(null)
+    setTranscribeComplete(null)
+    setOptimizeComplete(null)
     setStatus(await window.meik.engine.restart())
   }, [])
 
@@ -171,6 +213,11 @@ export function useEngine(): EngineSnapshot {
     complete,
     lastFailure,
     voicePrompt,
+    meetings,
+    document,
+    search,
+    transcribeComplete,
+    optimizeComplete,
     log,
     restart,
     dismissVoicePrompt,

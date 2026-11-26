@@ -1,4 +1,4 @@
-import { useId, type ReactNode, type SelectHTMLAttributes } from 'react'
+import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
 import { cx } from '../lib/cx'
 import { IconChevronDown } from './Icons'
 
@@ -51,6 +51,41 @@ export function Select({ label, options, hideLabel = false, hint, className, id,
           className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-muted"
         />
       </div>
+      {hint && (
+        <p id={hintId} className="mt-1 text-[11.5px] text-muted">
+          {hint}
+        </p>
+      )}
+    </div>
+  )
+}
+
+export interface TextInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  hint?: ReactNode
+}
+
+/** A labelled single-line field; the value is the string, not the event. */
+export function TextInput({ label, value, onChange, hint, className, id, ...props }: TextInputProps) {
+  const generated = useId()
+  const inputId = id ?? generated
+  const hintId = hint ? `${inputId}-hint` : undefined
+
+  return (
+    <div className={cx('min-w-0', className)}>
+      <label htmlFor={inputId} className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
+        {label}
+      </label>
+      <input
+        id={inputId}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-describedby={hintId}
+        className="h-[30px] w-full rounded-lg border border-line bg-float px-2.5 text-[12.5px] text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:opacity-45"
+        {...props}
+      />
       {hint && (
         <p id={hintId} className="mt-1 text-[11.5px] text-muted">
           {hint}

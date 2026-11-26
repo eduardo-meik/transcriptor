@@ -305,11 +305,11 @@ Eventos (`{"event": "...", "payload": {...}}`):
 | `failed` | `{"message":"…"}` y, si venía del pipeline, `"optimization":{…}` |
 | `optimize.complete` | `{"outputDir":"…","optimization":{…}}` |
 | `transcribe.complete` | `{"outputDir":"…","transcript":"…"}` |
-| `meetings` | `{"outputRoot":"…","meetings":[{"dir","title","date","durationSeconds","hasTranscript","hasReport","hasImproved","audio","tracks":[…]}]}` |
+| `meetings` | `{"outputRoot":"…","meetings":[{"dir","path","title","date","durationSeconds","hasTranscript","hasReport","hasImproved","hasAnalysis","audio","tracks":[…]}]}` |
 | `document` | `{"dir":"…","kind":"report","path":"…","text":"…"}` |
 | `search` | `{"query":"…","results":[{"dir","title","date","snippet"}]}` |
 | `glossary` | `{"path":"…","entries":[{"term":"OKR","variants":["okr"]}]}` |
-| `settings` | `{"outputRoot","language","whisperModel","device","computeType","diarization","provider","anthropicModel","googleModel","openrouterModel","cleanupSupported","thresholds":{…},"logPath","ffmpeg":true}` |
+| `settings` | `{"outputRoot","language","whisperModel","device","computeType","diarization","provider","anthropicModel","googleModel","openrouterModel","cleanupSupported","thresholds":{…},"levels":{"silencePeak":0.0005,"veryLowPeak":0.01},"logPath","ffmpeg":true}` |
 
 Decisiones tomadas al implementarlo:
 
@@ -329,6 +329,11 @@ Decisiones tomadas al implementarlo:
   `meetings.optimize` en un hilo trabajador.
 - **`meeting_path()` rechaza nombres fuera de la raíz de salida**, incluidos
   `..`, rutas con separador y nombres inexistentes.
+- **`meetings` lleva `path` absoluto y `hasAnalysis`**: el front end no compone
+  rutas ni pide documentos que no existen.
+- **El audio de las reuniones no viaja por `meik/1`**: lo sirve el proceso
+  principal en el esquema propio `meik-audio://audio/<carpeta>/<archivo>`, con
+  soporte de `Range` y validación de la ruta contra la raíz de salida.
 
 ## Fases de trabajo
 
@@ -544,23 +549,66 @@ Decisiones tomadas al implementarlo:
     Pulsar «Volver» de la píldora (`app:show-main`) es a la vez el camino real y
     determinista.
 
-### Fase 6 — Biblioteca de reuniones (2,5 días)
+### Fase 6 — Biblioteca de reuniones — **hecha**
 
-1. `meetings.list` → lista con fecha, título derivado, duración formateada,
-   indicadores (informe sí/no, MP3 sí/WAV).
-2. Buscador (Ctrl+K) con filtro por título/fecha y `meetings.search` para texto
-   dentro de las transcripciones.
-3. Detalle con pestañas: **Transcripción**, **Mejorada** (si existe),
-   **Informe**, **Análisis**; render de Markdown (react-markdown + GFM) con la
-   tipografía `--written`/`--heading` de Yogurt.
-4. Reproductor de audio con `<audio>` sobre protocolo `meik-audio://`
-   (`protocol.handle` + soporte de `Range` para seek en MP3 de 20–40 MB),
-   play/pause, tiempo y scrub.
-5. Acciones: renombrar (diálogo), **Transcribir audio** (si falta transcripción),
-   **Optimizar / Reintentar MP3** (con confirmación y bloqueo durante captura),
-   **Abrir carpeta**, copiar transcripción.
-6. Verificación: sobre `outputs/20261126_091017` y `outputs/20261120_083348`
-   reales; y sobre una carpeta sin informe, sin MP3 y sin transcripción.
+1. `screens/Meetings.tsx`: dos paneles. A la izquierda la lista (304 px, scroll
+   propio) agrupada por mes con el filtro por título, fecha o carpeta; a la
+   derecha el detalle. Cada fila lleva el día (`hoy`, `ayer`, `20 nov`), la hora,
+   la duración compacta (`45 s`, `12 min`, `1 h 09 min`) y una marca
+   `sin transcribir` cuando corresponde.
+2. Detalle: título, fecha y duración, `StatusPill` por documento disponible,
+   reproductor y acciones (**Renombrar**, **Abrir carpeta**, **Transcribir
+   audio**, **Convertir a MP3**, **Copiar**), más las pestañas
+   **Transcripción / Mejorada / Informe / Análisis** construidas a partir de los
+   indicadores del motor, no de intentos de lectura que fallarían.
+3. `components/Markdown.tsx` sobre `react-markdown` + `remark-gfm`: los informes
+   son tablas GFM. Cada elemento se mapea a clases con los tokens en vez de usar
+   un plugin de tipografía, así que la paleta sigue teniendo una sola fuente. La
+   transcripción se renderiza con `whitespace-pre-wrap` porque el motor pone una
+   intervención por línea dentro de un mismo párrafo.
+4. `components/AudioPlayer.tsx` + `meik-audio://` en main: el renderer nunca ve
+   una ruta del sistema. `protocol.handle` responde `Range` con 206 y
+   `Content-Range`, que es lo que permite buscar dentro de un MP3 de 23 MB; el
+   progreso de la barra es un degradado porque `appearance: none` quita el
+   relleno nativo. `resolveAudioTarget` rechaza otro host, `..`, separadores,
+   extensiones que el motor no escribe y cualquier ruta fuera de la raíz de
+   salida.
+5. `state/useMeetings.ts`: lista, caché de documentos por `dir:kind`, búsqueda y
+   acciones. La caché se invalida por carpeta al terminar una transcripción o una
+   optimización, y la lista se refresca sola cuando una captura termina.
+6. Ctrl+K: los elementos de sección siguen siendo locales; las reuniones que
+   coinciden por título o fecha se añaden al instante desde la lista cargada y
+   `meetings.search` aporta las que sólo coinciden dentro de la transcripción,
+   con el fragmento como pista. La consulta va con 250 ms de retardo y sólo desde
+   tres caracteres, porque el motor relee todas las transcripciones del disco.
+7. Verificación: **112 tests de vitest** (`audio.test.ts` cubre el resolutor y
+   los rangos; `meetings.test.ts` el formato, las agrupaciones y el filtro) y
+   **4 e2e**. El de la biblioteca siembra dos carpetas en la raíz temporal
+   (`e2e/seed.ts`: una completa con WAV real de 2 s, otra sólo con el audio del
+   micrófono), comprueba la lista, las pestañas derivadas, el Markdown con tabla,
+   que el reproductor obtiene `00:00:02` del protocolo, el renombrado, la
+   transcripción de la carpeta que sólo tenía audio y una búsqueda de `Dynasub`
+   que sólo existe dentro de un documento.
+8. Hallazgo: `MEIK_OUTPUT_ROOT=outputs` es **relativo** y `load_config()` no lo
+   resolvía, así que el daemon publicaba una raíz relativa; main la resolvía
+   contra el directorio de Electron y el audio daba 404. Ahora la configuración
+   resuelve un valor relativo contra `PROJECT_ROOT` —lo que su propio comentario
+   ya decía— y main sigue defendiéndose con `resolve(projectRoot(), …)` si le
+   llega uno relativo. Dos tests nuevos en `test_meeting_assistant.py`.
+9. Hallazgo: `connect-src 'self'` bloquea `fetch()` a `meik-audio:`, pero el
+   elemento `<audio>` no usa `connect-src` sino `media-src`, que ya lo permitía.
+   La sonda sirvió para separar «la CSP lo bloquea» de «el handler responde 404»,
+   que era el problema real.
+10. Hallazgo: `TabPanel` desmontaba el panel inactivo, así que volver a la
+    pestaña de una transcripción de 72 KB la reparseaba entera. Ahora los paneles
+    inactivos siguen montados con `hidden`: volver a la transcripción bajó a
+    ~58 ms. Sobre datos reales, abrir una reunión y su transcripción tarda
+    ~156 ms (lectura + Markdown incluidos) y el informe ~130 ms.
+11. Hallazgo: Playwright encontró dos botones «Transcribir» (la sección de la
+    barra lateral y la acción del diálogo). Las aserciones de diálogo ahora se
+    limitan a `getByRole('dialog')`.
+12. `hasAnalysis` y `path` se añadieron al payload de `meetings`: las pestañas se
+    construyen con indicadores y el front end no compone rutas por su cuenta.
 
 ### Fase 7 — Transcribir archivo (1,5 días)
 

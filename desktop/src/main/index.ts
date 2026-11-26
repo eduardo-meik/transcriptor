@@ -1,7 +1,10 @@
-import { app, BrowserWindow, ipcMain, screen, shell } from 'electron'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { app, BrowserWindow, ipcMain, protocol, screen, shell } from 'electron'
+import { createReadStream, readFileSync, writeFileSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
+import { Readable } from 'node:stream'
 import { EngineBackend } from './backend'
+import { AUDIO_SCHEME, audioContentType, isInside, parseRange, resolveAudioTarget } from './audio'
 import { engineFake, engineLogPath, projectRoot } from './paths'
 import { TITLE_BAR_HEIGHT, windowChrome } from './window'
 import {
@@ -32,6 +35,17 @@ let backend: EngineBackend | null = null
 let allowQuit = false
 /** Latest state the engine published; the compact window depends on it. */
 let captureState: StatePayload | null = null
+/** Where the engine writes meetings; `meik-audio://` and `open-path` respect it. */
+let engineOutputRoot: string | null = null
+
+// The audio scheme must be declared before the app is ready, and it has to be
+// "standard" for the host/path split the resolver relies on.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: AUDIO_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+  },
+])
 
 const stateFile = () => join(app.getPath('userData'), 'window-state.json')
 
@@ -89,9 +103,66 @@ function createEngine(): EngineBackend {
       captureState = frame.payload
       if (frame.payload.state !== 'recording') hideCompact()
     }
+  // The engine sends the root as it sees it, which is absolute; a relative one
+  // would be resolved against whatever directory Electron was started in.
+  if (frame.event === 'ready') {
+    engineOutputRoot = isAbsolute(frame.payload.outputRoot)
+      ? frame.payload.outputRoot
+      : resolve(projectRoot(), frame.payload.outputRoot)
+  }
     broadcast('engine:event', frame)
   })
   return engine
+}
+
+/**
+ * Serve the meeting audio to the `<audio>` element without handing the renderer
+ * a filesystem path. Range requests are what make seeking usable on a 20-40 MB
+ * MP3, so a partial request gets a 206 with the slice it asked for.
+ */
+function registerAudioProtocol(): void {
+  protocol.handle(AUDIO_SCHEME, async (request) => {
+    const root = engineOutputRoot
+    if (!root) return new Response('El motor todavía no está listo.', { status: 503 })
+
+    const target = resolveAudioTarget(request.url, root)
+    if (!target) return new Response('Ruta de audio no permitida.', { status: 403 })
+
+    let size: number
+    try {
+      const info = await stat(target.path)
+      if (!info.isFile()) return new Response('No es un archivo.', { status: 404 })
+      size = info.size
+    } catch {
+      console.error(`[audio] no se encontró ${target.path}`)
+      return new Response('Audio no encontrado.', { status: 404 })
+    }
+
+    const type = audioContentType(target.path)
+    const range = parseRange(request.headers.get('range'), size)
+    if (range && 'unsatisfiable' in range) {
+      return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } })
+    }
+    if (range) {
+      return new Response(streamFile(target.path, range.start, range.end), {
+        status: 206,
+        headers: {
+          'content-type': type,
+          'content-length': String(range.length),
+          'content-range': `bytes ${range.start}-${range.end}/${size}`,
+          'accept-ranges': 'bytes',
+        },
+      })
+    }
+    return new Response(streamFile(target.path), {
+      headers: { 'content-type': type, 'content-length': String(size), 'accept-ranges': 'bytes' },
+    })
+  })
+}
+
+function streamFile(path: string, start?: number, end?: number): ReadableStream {
+  const options = start === undefined || end === undefined ? {} : { start, end }
+  return Readable.toWeb(createReadStream(path, options)) as unknown as ReadableStream
 }
 
 function rendererQuery(): { search: string; hash: string } {
@@ -246,6 +317,15 @@ function registerIpc(engine: () => EngineBackend | null): void {
 
   ipcMain.handle('app:open-path', async (_event, target: unknown) => {
     if (typeof target !== 'string' || !target) return false
+    // Only the app's own territory: a renderer should not be able to open an
+    // arbitrary system path with its default handler.
+    const allowed = [engineOutputRoot, projectRoot()].some(
+      (root) => root !== null && isInside(root, target),
+    )
+    if (!allowed) {
+      console.error(`[shell] ruta fuera del ámbito de la app: ${target}`)
+      return false
+    }
     const failure = await shell.openPath(target)
     if (failure) console.error(`[shell] no se pudo abrir ${target}: ${failure}`)
     return failure === ''
@@ -285,6 +365,7 @@ if (!singleInstance) {
   app.whenReady().then(async () => {
     backend = createEngine()
     registerIpc(() => backend)
+    registerAudioProtocol()
     mainWindow = createMainWindow()
     await backend.start()
   })

@@ -18,6 +18,8 @@ export interface SearchDialogProps {
   items: SearchItem[]
   placeholder?: string
   emptyLabel?: string
+  /** Fires on every keystroke, for the caller's own server-side search. */
+  onQueryChange?: (query: string) => void
 }
 
 /**
@@ -32,6 +34,7 @@ export function SearchDialog({
   items,
   placeholder = 'Buscar reuniones, ajustes…',
   emptyLabel = 'Sin resultados',
+  onQueryChange,
 }: SearchDialogProps) {
   const [query, setQuery] = useState('')
   const [highlighted, setHighlighted] = useState(0)
@@ -63,7 +66,10 @@ export function SearchDialog({
         <input
           ref={input}
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            onQueryChange?.(event.target.value)
+          }}
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown') {
               event.preventDefault()

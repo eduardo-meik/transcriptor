@@ -59,17 +59,20 @@ brown.
 
 ## Desktop app (Electron, in progress)
 
-`desktop/` holds the Electron front end, built as Quique. The capture screen is
-live: it picks the two audio sources the engine reports, shows the live meters
-and options, records, and ends with the transcript, report and analysis. The
-Tkinter window below still exists and still works; the remaining screens
-(meetings library, file transcription, glossary, settings) are on the way.
+`desktop/` holds the Electron front end, built as Quique. Two screens are live:
+**Captura** picks the two audio sources the engine reports, shows the live meters
+and options, records, and ends with the transcript, report and analysis; and
+**Reuniones** is the library, where each meeting opens with its audio player,
+its Markdown documents in tabs, and the actions that change the folder (rename,
+transcribe, convert to MP3, copy). The Tkinter window below still exists and
+still works; the remaining screens (file transcription, glossary, settings) are
+on the way.
 
 ```bash
 pnpm --dir desktop install
 pnpm --dir desktop dev     # dev server plus Electron
 pnpm --dir desktop build   # out/main, out/preload, out/renderer
-pnpm --dir desktop test    # vitest: framing, interpreter lookup, protocol, tokens, levels
+pnpm --dir desktop test    # vitest: framing, interpreter lookup, protocol, tokens, levels, meetings
 pnpm --dir desktop e2e     # Playwright against the fake engine
 ```
 
@@ -88,6 +91,13 @@ in the background keeps it, and it disappears when the capture stops or the
 window is restored. If the engine asks "does the meeting continue?" while the
 window is minimised, the pill offers the same two answers.
 
+The meeting audio never reaches the renderer as a filesystem path: it is served
+by the main process on a scheme of its own, `meik-audio://audio/<meeting>/<file>`,
+which answers `Range` requests — that is what makes seeking work inside a 23 MB
+MP3 — and refuses anything outside the output root. Ctrl+K searches the library
+by title and date as you type, and asks the engine for matches inside the
+transcripts.
+
 ### Design system
 
 Tokens live in `desktop/src/renderer/src/styles/tokens.css`. Every colour is
@@ -102,13 +112,16 @@ the dark theme stays justified instead of becoming folklore.
 
 Components (`desktop/src/renderer/src/components/`): `Button`/`IconButton`,
 `Card`, `EmptyState`, `Skeleton`, `DescriptionRow`, `StatusPill`, `Toast`,
-`Select`, `Switch`, `Tabs`, `Dialog`, `ConfirmDialog`, `SearchDialog`, `Meter`,
-`Sidebar`, `Toolbar`, `Shell` and the icon set. Dialogs are native `<dialog>`
-elements, which brings the focus trap, Escape and the top layer without a
-library; tabs use the WAI-ARIA roving-tabindex pattern. The meters scale on
+`Select`, `TextInput`, `Switch`, `Tabs`, `Dialog`, `ConfirmDialog`,
+`SearchDialog`, `Meter`, `Markdown`, `AudioPlayer`, `Sidebar`, `Toolbar`, `Shell`
+and the icon set. Dialogs are native `<dialog>` elements, which brings the focus
+trap, Escape and the top layer without a library; tabs use the WAI-ARIA
+roving-tabindex pattern, and an inactive panel stays mounted but hidden so
+switching back to a long transcript does not parse it again. The meters scale on
 decibels, not on linear amplitude, and take their "silent" and "very quiet"
 thresholds from the engine's `settings.levels`, so a bar never disagrees with a
-warning.
+warning. `Markdown` maps every element to the tokens instead of using a
+typography plugin, which keeps the palette the single source of colour.
 
 ## Meeting Assistant
 

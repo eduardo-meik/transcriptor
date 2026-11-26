@@ -122,3 +122,35 @@ export const IconFolder = (props: IconProps) => (
     <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.4l1.3 1.6h5.3A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
   </Svg>
 )
+
+export const IconPlay = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M5 3.5 12.5 8 5 12.5v-9Z" fill="currentColor" stroke="none" />
+  </Svg>
+)
+
+export const IconPause = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M5.5 3.5v9M10.5 3.5v9" strokeWidth={2} />
+  </Svg>
+)
+
+export const IconPencil = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M10.4 2.9a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-7.1 7.1-3 .7.7-3 7.1-7.1Z" />
+  </Svg>
+)
+
+export const IconCopy = (props: IconProps) => (
+  <Svg {...props}>
+    <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+    <path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
+  </Svg>
+)
+
+export const IconRefresh = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M13 8a5 5 0 1 1-1.6-3.7" />
+    <path d="M13 2.5V5h-2.5" />
+  </Svg>
+)

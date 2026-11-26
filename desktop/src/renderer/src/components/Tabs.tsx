@@ -99,10 +99,33 @@ export function Tabs({ items, value, onChange, label, className }: TabsProps) {
   )
 }
 
-export function TabPanel({ id, value, children }: { id: string; value: string; children: ReactNode }) {
-  if (id !== value) return null
+export function TabPanel({
+  id,
+  value,
+  children,
+  keepMounted = true,
+}: {
+  id: string
+  value: string
+  children: ReactNode
+  /**
+   * Keep an inactive panel in the DOM, hidden. Parsing and rendering a long
+   * transcript is the expensive part of the pane, so switching tabs must not
+   * throw it away and build it again.
+   */
+  keepMounted?: boolean
+}) {
+  const active = id === value
+  if (!active && !keepMounted) return null
   return (
-    <div role="tabpanel" id={panelId(id)} aria-labelledby={tabId(id)} tabIndex={0} className="focus-visible:outline-none">
+    <div
+      role="tabpanel"
+      id={panelId(id)}
+      aria-labelledby={tabId(id)}
+      tabIndex={active ? 0 : -1}
+      hidden={!active}
+      className="focus-visible:outline-none"
+    >
       {children}
     </div>
   )

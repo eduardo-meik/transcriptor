@@ -16,7 +16,9 @@
     "e2e": "electron-vite build && playwright test",
     "icons": "node scripts/icons.mjs",
     "icons:check": "node scripts/icons.mjs --check",
-    "dist": "electron-vite build && electron-builder --win",
+    "dist": "electron-vite build && electron-builder",
+    "dist:win": "electron-vite build && electron-builder --win",
+    "dist:mac": "electron-vite build && electron-builder --mac",
     "dist:dir": "electron-vite build && electron-builder --win --dir"
   },
   "devDependencies": {

@@ -71,12 +71,23 @@ PROTOCOL_VERSION = 1
 APP_VERSION = "0.1.0"
 LIVE_INTERVAL_SECONDS = 0.25
 IDLE_STATES = frozenset({"idle", "complete", "error"})
+
 DOCUMENT_FILES = {
     "transcript": "transcript_raw.md",
     "improved": CLEANED_TRANSCRIPT_FILENAME,
     "report": "meeting_report.md",
     "analysis": "meeting_analysis.md",
 }
+
+
+def wasapi_loopback_supported() -> bool:
+    """Whether this platform can capture the meeting audio at all.
+
+    WASAPI loopback is a Windows API. Everywhere else the engine still
+    transcribes files and reads the library, but it cannot record a meeting.
+    """
+
+    return sys.platform == "win32"
 
 
 def meeting_path(base: Path, name: Any) -> Path:
@@ -415,7 +426,7 @@ class MeetingDaemon:
                 "python": platform.python_version(),
                 "outputRoot": str(self._config.output_root),
                 "capabilities": {
-                    "loopback": "wasapi-loopback",
+                    "loopback": "wasapi-loopback" if wasapi_loopback_supported() else "none",
                     "diarization": self._config.enable_diarization,
                     "cleanup": self._cleanup_supported(),
                     "fake": self._fake,
@@ -442,7 +453,15 @@ class MeetingDaemon:
 
         if self._fake:
             loopback = [{"index": 0, "name": "Altavoces (fake)", "isDefault": True}]
-            microphones = [{"index": 0, "name": "Microfono (fake)", "isDefault": True}]
+            microphones = [{"index": 0, "name": "Micrófono (fake)", "isDefault": True}]
+        elif not wasapi_loopback_supported():
+            # macOS and Linux have no WASAPI. Say so once, instead of reporting
+            # "no hay salida disponible", which reads like a broken device.
+            errors.append(
+                "Esta versión solo captura el audio de la reunión en Windows. "
+                "En este equipo puedes transcribir archivos, leer la biblioteca y editar el glosario."
+            )
+            microphones = self._query_microphones(errors)
         else:
             from core.wasapi_loopback import list_loopback_devices
 
@@ -456,29 +475,34 @@ class MeetingDaemon:
                 for device in devices
             ]
             if not loopback:
-                errors.append("No hay una salida WASAPI disponible para capturar el audio de la reunion.")
-
-            try:
-                queried = sd.query_devices()
-                microphones = [
-                    {"index": index, "name": str(device["name"]), "isDefault": False}
-                    for index, device in enumerate(queried)
-                    if int(device["max_input_channels"]) > 0
-                ]
-            except (sd.PortAudioError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
-                microphones = []
-                errors.append(f"No se pudieron consultar los microfonos: {exc}")
-
-            try:
-                default_microphone = MeetingAudioRecorder.default_wasapi_input()
-            except (sd.PortAudioError, OSError, RuntimeError, ValueError, KeyError, TypeError):
-                default_microphone = None
-            for microphone in microphones:
-                microphone["isDefault"] = microphone["index"] == default_microphone
-            if not microphones:
-                errors.append("No hay microfonos de entrada disponibles.")
+                errors.append("No hay una salida WASAPI disponible para capturar el audio de la reunión.")
+            microphones = self._query_microphones(errors)
 
         self.emit("devices", {"loopback": loopback, "microphones": microphones, "errors": errors})
+
+    def _query_microphones(self, errors: list[str]) -> list[dict[str, Any]]:
+        """List the input devices sounddevice can see, marking the default one."""
+
+        try:
+            queried = sd.query_devices()
+            microphones = [
+                {"index": index, "name": str(device["name"]), "isDefault": False}
+                for index, device in enumerate(queried)
+                if int(device["max_input_channels"]) > 0
+            ]
+        except (sd.PortAudioError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            errors.append(f"No se pudieron consultar los micrófonos: {exc}")
+            return []
+
+        try:
+            default_microphone = MeetingAudioRecorder.default_wasapi_input()
+        except (sd.PortAudioError, OSError, RuntimeError, ValueError, KeyError, TypeError):
+            default_microphone = None
+        for microphone in microphones:
+            microphone["isDefault"] = microphone["index"] == default_microphone
+        if not microphones:
+            errors.append("No hay micrófonos de entrada disponibles.")
+        return microphones
 
     # -- capture ----------------------------------------------------------
 

@@ -4,7 +4,9 @@ torchaudio
 ffmpeg-python
 sounddevice
 soundfile
-pyaudiowpatch
+# The only Windows-specific dependency: WASAPI loopback. Without the marker
+# `pip install -r requirements.txt` fails outright on a Mac.
+pyaudiowpatch; sys_platform == "win32"
 numpy
 scipy
 faster-whisper

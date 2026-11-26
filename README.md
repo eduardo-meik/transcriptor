@@ -95,6 +95,30 @@ whole app against synthetic audio and transcripts. `MEIK_PAGE=dev` opens the
 component page directly, which is where the design system can be checked in both
 themes; `?dev=1` does the same from a reload.
 
+### Installers
+
+| Platform | Command | Output |
+|---|---|---|
+| Windows | `pnpm --dir desktop dist:win` | `desktop/dist/Quique-0.1.0-setup.exe` (NSIS x64) |
+| macOS | `pnpm --dir desktop dist:mac` | `desktop/dist/Quique-0.1.0-{arm64,x64}.dmg` and `.zip` |
+| Either | `pnpm --dir desktop dist` | The same, for the host platform |
+
+The macOS targets can only be built **on macOS** — electron-builder refuses the
+cross-build, and the `.dmg` needs `hdiutil`. On Windows the command stops with
+"Build for macOS is supported only on macOS". The `Desktop` workflow in GitHub
+Actions builds both: *Actions → Desktop → Run workflow* leaves the Windows
+installer and the macOS disk images as artifacts.
+
+Neither build is signed: there is no certificate in this project. Windows'
+SmartScreen warns once, and macOS blocks the app until you right-click → **Open**,
+or run `xattr -dr com.apple.quarantine /Applications/Quique.app`.
+
+One caveat that matters on a Mac: **recording a meeting requires Windows**, because
+the meeting audio is captured with WASAPI loopback. The macOS build runs, and
+transcribing files, the meetings library, the glossary and the settings all work
+there; the capture screen says so instead of listing audio sources that cannot be
+recorded.
+
 While a meeting records, minimising the window brings up a 320×116 pill in the
 bottom-right corner of the work area: elapsed time, one bar per channel and a
 "Volver" button back to the window. It never takes focus, so the app being used

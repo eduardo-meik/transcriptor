@@ -138,7 +138,13 @@ function write(path, data) {
     } catch {
       current = null
     }
-    const same = current !== null && Buffer.compare(current, Buffer.isBuffer(data) ? data : Buffer.from(data)) === 0
+    // Text assets are compared with normalised line endings: git checks them out
+    // with CRLF on Windows and LF elsewhere, and that is not a stale asset.
+    const same =
+      current !== null &&
+      (typeof data === 'string'
+        ? normaliseEol(current.toString('utf8')) === normaliseEol(data)
+        : Buffer.compare(current, data) === 0)
     if (!same) {
       failures += 1
       console.error(`  desactualizado: ${label}`)
@@ -148,6 +154,10 @@ function write(path, data) {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, data)
   console.log(`  ${label}`)
+}
+
+function normaliseEol(text) {
+  return text.replace(/\r\n/g, '\n')
 }
 
 const iconsDir = join(desktop, 'build', 'icons')

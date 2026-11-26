@@ -74,3 +74,6 @@ desktop/playwright-report/
 # desktop/build and is committed on purpose.
 !desktop/build/
 !desktop/build/**
+# ...and they ignore any lib/ folder too. The renderer's own helpers live there.
+!desktop/src/renderer/src/lib/
+!desktop/src/renderer/src/lib/**

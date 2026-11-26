@@ -67,15 +67,36 @@ is still the window that records and processes meetings.
 pnpm --dir desktop install
 pnpm --dir desktop dev     # dev server plus Electron
 pnpm --dir desktop build   # out/main, out/preload, out/renderer
-pnpm --dir desktop test    # vitest: framing, interpreter lookup, protocol
+pnpm --dir desktop test    # vitest: framing, interpreter lookup, protocol, tokens
 pnpm --dir desktop e2e     # Playwright against the fake engine
 ```
 
 Electron spawns `meik_daemon.py` itself. `MEIK_PYTHON` points at a different
 interpreter, `MEIK_ROOT` at another project root, and `MEIK_FAKE=1` runs the
-whole app against synthetic audio and transcripts. If the engine cannot start,
-the window shows the exact command it tried, the way to create the environment
-and the path of the log.
+whole app against synthetic audio and transcripts. `MEIK_PAGE=dev` opens the
+component page directly, which is where the design system can be checked in both
+themes; `?dev=1` does the same from a reload. If the engine cannot start, the
+window shows the exact command it tried, the way to create the environment and
+the path of the log.
+
+### Design system
+
+Tokens live in `desktop/src/renderer/src/styles/tokens.css`. Every colour is
+declared once with `light-dark(<light>, <dark>)`, so the two palettes cannot
+drift and the OS preference needs no duplicated block; setting
+`data-theme="light"` or `"dark"` on `<html>` forces one of them.
+
+`desktop/test/tokens.test.ts` reads that file and fails if any pair drops below
+its threshold: 4.5:1 for text on every surface, 3:1 for a control boundary, and
+"visible but subtle" for hairlines. It is how the `#6F3000` → `#C4956F` change in
+the dark theme stays justified instead of becoming folklore.
+
+Components (`desktop/src/renderer/src/components/`): `Button`/`IconButton`,
+`Card`, `EmptyState`, `Skeleton`, `DescriptionRow`, `StatusPill`, `Toast`,
+`Select`, `Switch`, `Tabs`, `Dialog`, `ConfirmDialog`, `SearchDialog`,
+`Sidebar`, `Toolbar`, `Shell` and the icon set. Dialogs are native `<dialog>`
+elements, which brings the focus trap, Escape and the top layer without a
+library; tabs use the WAI-ARIA roving-tabindex pattern.
 
 ## Meeting Assistant
 

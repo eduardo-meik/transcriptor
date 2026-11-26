@@ -86,6 +86,7 @@ function createWindow(): BrowserWindow {
     minHeight: 560,
     title: 'Quique',
     show: false,
+    icon: join(__dirname, '../../build/icon.ico'),
     ...windowChrome(process.platform),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -117,8 +118,14 @@ function createWindow(): BrowserWindow {
     }
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) void created.loadURL(process.env.ELECTRON_RENDERER_URL)
-  else void created.loadFile(join(__dirname, '../renderer/index.html'))
+  if (process.env.ELECTRON_RENDERER_URL) {
+    const suffix = process.env.MEIK_PAGE === 'dev' ? '?dev=1' : ''
+    void created.loadURL(`${process.env.ELECTRON_RENDERER_URL}${suffix}`)
+  } else if (process.env.MEIK_PAGE === 'dev') {
+    void created.loadFile(join(__dirname, '../renderer/index.html'), { query: { dev: '1' } })
+  } else {
+    void created.loadFile(join(__dirname, '../renderer/index.html'))
+  }
 
   return created
 }

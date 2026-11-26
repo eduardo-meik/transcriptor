@@ -441,24 +441,39 @@ Decisiones tomadas al implementarlo:
    huérfano, porque el daemon ve EOF en `stdin` y sale por `serve()`. No hizo
    falta ningún mecanismo extra.
 
-### Fase 4 — Sistema de diseño (1,5 días)
+### Fase 4 — Sistema de diseño — **hecha**
 
-1. `styles/tokens.css`: trasladar los tokens de Yogurt (`--bg`, `--chrome`,
-   `--card`, `--float`, `--ink`, `--muted`, `--line`, `--shadow`, duraciones y
-   curvas) con el bloque claro/oscuro y `@theme inline` de Tailwind, aplicando
-   los valores de la paleta Quique de arriba.
-2. Componentes base con estados de foco visibles y `aria` correctos:
-   `Button` (primary/secondary/ghost/danger, altura 30 px), `Card`, `Tabs`,
-   `StatusPill`, `Dialog`, `ConfirmDialog`, `Toast`, `Select`, `Switch`,
-   `EmptyState`, `Skeleton`, `SearchDialog` (Ctrl+K).
-3. `Sidebar` + `Toolbar` replicando `Workspace.tsx`: logo `quique-logo.svg`,
-   buscador, navegación, pie con versión/ruta de logs, colapso con Ctrl+Shift+S,
-   `-webkit-app-region`.
-4. Exportar `icon.ico` (multirresolución) y `logo.svg` a `desktop/build` y
-   `desktop/resources`; verificar el icono en ventana, Alt-Tab y barra de tareas.
-5. Verificación: página de estilo temporal (o Storybook mínimo vía ruta `/dev`)
-   con los componentes en claro y oscuro, y contraste medido en los pares
-   críticos (texto sobre `--bg`, `--card`, `--accent-soft` y botón primario).
+1. `styles/tokens.css` con toda la paleta declarada **una sola vez** mediante
+   `light-dark(<claro>, <oscuro>)`: así no hay dos bloques que se desincronicen
+   y `data-theme` en `<html>` fuerza cualquiera de los dos. Incluye superficies,
+   tinta, marca, peligro, aviso, sombras, duraciones, curvas y métricas
+   (`--button-height`, `--sidebar-width`, `--titlebar-height`), mapeadas a
+   Tailwind con `@theme inline`.
+2. Componentes en `components/`: `Button`/`IconButton` (primary, secondary,
+   ghost, danger; 26 y 30 px), `Card`, `EmptyState`, `Skeleton`,
+   `DescriptionRow`, `StatusPill`, `Toast` + `ToastHost`, `Select` (nativo),
+   `Switch`, `Tabs` con patrón WAI-ARIA de tabindex móvil, `Dialog` y
+   `ConfirmDialog` sobre `<dialog>` nativo (foco atrapado, Escape y top layer
+   gratis), `SearchDialog` (Ctrl+K), `Sidebar`, `Toolbar`, `Shell` y el set de
+   iconos de 16 px.
+3. `Sidebar` + `Toolbar`: marca, buscador con su atajo, secciones con
+   `aria-current`, pie con versión, colapso animado a ancho 0 con Ctrl+Shift+S,
+   zona de arrastre y 150 px reservados para los botones de ventana.
+4. El icono de la ventana apunta a `desktop/build/icon.ico`, así que la barra de
+   tareas y Alt-Tab usan el tejón.
+5. Página de componentes en `?dev=1` (o `MEIK_PAGE=dev`): los primitivos en
+   ambos temas, con selector Sistema/Claro/Oscuro, más el panel del motor. El
+   e2e deja capturas en `test-results/design-{light,dark}.png`.
+6. **`test/tokens.test.ts`** lee `tokens.css` y falla si un par baja de su
+   umbral: 4.5:1 para texto sobre cada superficie, 3:1 para el borde de un
+   control y «visible pero sutil» para las líneas divisorias. Encontró que
+   `--line` sobre `--chrome` da 1.12:1: las hairlines son decorativas, así que
+   el test mide el par que el usuario realmente ve (`--line` sobre `--bg`) y
+   exige que siga siendo visible.
+7. Hallazgo del e2e: la primera captura del tema oscuro mostraba los botones con
+   los colores del tema claro. No era un fallo del tema sino de la captura: se
+   tomaba durante la transición de color de 120 ms. La prueba ahora espera a que
+   asiente antes de fotografiar.
 
 ### Fase 5 — Pantalla Captura (2 días)
 

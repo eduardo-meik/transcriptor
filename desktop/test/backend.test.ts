@@ -6,15 +6,29 @@ import { resolvePython } from '../src/main/pythonRuntime'
 
 const root = resolve(__dirname, '..', '..')
 
-/** The integration test needs a working interpreter, not just the module. */
+/**
+ * The integration test needs more than a working interpreter: the daemon has to
+ * be importable, which means torch, faster-whisper and sounddevice installed. A
+ * runner with a bare `python` on PATH satisfies `python --version` and then fails
+ * on the first import, which is a skipped test, not a red one.
+ */
 const pythonRuns = (() => {
   try {
     const { command } = resolvePython({ root })
-    return spawnSync(command, ['--version'], { encoding: 'utf8' }).status === 0
+    const imported = spawnSync(command, ['-c', 'import meik_daemon'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 120_000,
+    })
+    return imported.status === 0
   } catch {
     return false
   }
 })()
+
+if (!pythonRuns) {
+  console.info('[backend] sin un entorno de Python con las dependencias del motor: se omite la integración')
+}
 
 async function waitFor(predicate: () => boolean, timeoutMs = 20_000): Promise<void> {
   const deadline = Date.now() + timeoutMs

@@ -1,13 +1,22 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, screen, shell } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EngineBackend } from './backend'
 import { engineFake, engineLogPath, projectRoot } from './paths'
 import { TITLE_BAR_HEIGHT, windowChrome } from './window'
-import { isCommandName, PROTOCOL_VERSION, type CommandName, type EngineStatus } from '../shared/protocol'
+import {
+  isCommandName,
+  PROTOCOL_VERSION,
+  type CommandName,
+  type EngineStatus,
+  type StatePayload,
+} from '../shared/protocol'
 
 /** Keep the taskbar entry grouped with the Tkinter app that came before. */
 const APP_ID = 'MeikLabs.Transcriptor'
+
+const COMPACT_WIDTH = 320
+const COMPACT_HEIGHT = 116
 
 interface WindowState {
   width: number
@@ -17,9 +26,12 @@ interface WindowState {
   maximized?: boolean
 }
 
-let window: BrowserWindow | null = null
+let mainWindow: BrowserWindow | null = null
+let compactWindow: BrowserWindow | null = null
 let backend: EngineBackend | null = null
 let allowQuit = false
+/** Latest state the engine published; the compact window depends on it. */
+let captureState: StatePayload | null = null
 
 const stateFile = () => join(app.getPath('userData'), 'window-state.json')
 
@@ -52,8 +64,11 @@ function saveWindowState(target: BrowserWindow): void {
   }
 }
 
-function sendToRenderer(channel: string, ...args: unknown[]): void {
-  if (window && !window.isDestroyed()) window.webContents.send(channel, ...args)
+/** Every window hears the engine: the capture screen and the compact pill. */
+function broadcast(channel: string, ...args: unknown[]): void {
+  for (const target of BrowserWindow.getAllWindows()) {
+    if (!target.isDestroyed()) target.webContents.send(channel, ...args)
+  }
 }
 
 function createEngine(): EngineBackend {
@@ -67,13 +82,88 @@ function createEngine(): EngineBackend {
     // whether the engine came up.
     const detail = status.kind === 'ready' ? ` (Python ${status.ready.python})` : ''
     console.error(`[motor] ${status.kind}${detail}`)
-    sendToRenderer('engine:status-changed', status)
+    broadcast('engine:status-changed', status)
   })
-  engine.onEvent((frame) => sendToRenderer('engine:event', frame))
+  engine.onEvent((frame) => {
+    if (frame.event === 'state') {
+      captureState = frame.payload
+      if (frame.payload.state !== 'recording') hideCompact()
+    }
+    broadcast('engine:event', frame)
+  })
   return engine
 }
 
-function createWindow(): BrowserWindow {
+function rendererQuery(): { search: string; hash: string } {
+  return { search: process.env.MEIK_PAGE === 'dev' ? 'dev=1' : '', hash: '' }
+}
+
+function loadRenderer(target: BrowserWindow, page: 'index' | 'compact'): void {
+  const devServer = process.env.ELECTRON_RENDERER_URL
+  const { search } = rendererQuery()
+  if (devServer) {
+    const suffix = page === 'compact' ? '#compact' : search ? `?${search}` : ''
+    void target.loadURL(`${devServer}/${page === 'compact' ? 'compact.html' : ''}${suffix}`)
+    return
+  }
+  const file = join(__dirname, `../renderer/${page === 'compact' ? 'compact.html' : 'index.html'}`)
+  if (page === 'compact') void target.loadFile(file)
+  else if (search) void target.loadFile(file, { query: { dev: '1' } })
+  else void target.loadFile(file)
+}
+
+/**
+ * The small always-on-top pill shown while the meeting keeps recording and the
+ * main window is minimised. It never takes focus: `showInactive` keeps the app
+ * the user is working in on top.
+ */
+function showCompact(): void {
+  if (compactWindow && !compactWindow.isDestroyed()) {
+    compactWindow.showInactive()
+    return
+  }
+
+  const { workArea } = screen.getPrimaryDisplay()
+  const created = new BrowserWindow({
+    width: COMPACT_WIDTH,
+    height: COMPACT_HEIGHT,
+    x: workArea.x + workArea.width - COMPACT_WIDTH - 24,
+    y: workArea.y + workArea.height - COMPACT_HEIGHT - 24,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    backgroundColor: '#1b1b1d',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  })
+
+  compactWindow = created
+  created.setAlwaysOnTop(true, 'screen-saver')
+  created.once('ready-to-show', () => {
+    if (!created.isDestroyed()) created.showInactive()
+  })
+  created.on('closed', () => {
+    compactWindow = null
+  })
+  created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  loadRenderer(created, 'compact')
+}
+
+function hideCompact(): void {
+  if (compactWindow && !compactWindow.isDestroyed()) compactWindow.destroy()
+  compactWindow = null
+}
+
+function createMainWindow(): BrowserWindow {
   const state = readWindowState()
   const isMac = process.platform === 'darwin'
 
@@ -102,8 +192,18 @@ function createWindow(): BrowserWindow {
   created.once('ready-to-show', () => created.show())
   created.on('close', () => saveWindowState(created))
   created.on('closed', () => {
-    window = null
+    mainWindow = null
+    hideCompact()
   })
+
+  // Minimising during a capture keeps the elapsed time and levels reachable.
+  created.on('minimize', () => {
+    if (captureState?.state === 'recording') showCompact()
+  })
+  const restore = () => hideCompact()
+  created.on('restore', restore)
+  created.on('show', restore)
+  created.on('focus', restore)
 
   created.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url)
@@ -118,16 +218,15 @@ function createWindow(): BrowserWindow {
     }
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    const suffix = process.env.MEIK_PAGE === 'dev' ? '?dev=1' : ''
-    void created.loadURL(`${process.env.ELECTRON_RENDERER_URL}${suffix}`)
-  } else if (process.env.MEIK_PAGE === 'dev') {
-    void created.loadFile(join(__dirname, '../renderer/index.html'), { query: { dev: '1' } })
-  } else {
-    void created.loadFile(join(__dirname, '../renderer/index.html'))
-  }
-
+  loadRenderer(created, 'index')
   return created
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
 }
 
 function registerIpc(engine: () => EngineBackend | null): void {
@@ -139,6 +238,18 @@ function registerIpc(engine: () => EngineBackend | null): void {
     titleBarHeight: TITLE_BAR_HEIGHT,
     logPath: engineLogPath(),
   }))
+
+  ipcMain.handle('app:show-main', () => {
+    showMainWindow()
+    return true
+  })
+
+  ipcMain.handle('app:open-path', async (_event, target: unknown) => {
+    if (typeof target !== 'string' || !target) return false
+    const failure = await shell.openPath(target)
+    if (failure) console.error(`[shell] no se pudo abrir ${target}: ${failure}`)
+    return failure === ''
+  })
 
   ipcMain.handle('engine:status', () => engine()?.currentStatus ?? { kind: 'stopped' })
 
@@ -169,22 +280,17 @@ if (!singleInstance) {
 } else {
   app.setAppUserModelId(APP_ID)
 
-  app.on('second-instance', () => {
-    if (!window) return
-    if (window.isMinimized()) window.restore()
-    window.show()
-    window.focus()
-  })
+  app.on('second-instance', showMainWindow)
 
   app.whenReady().then(async () => {
     backend = createEngine()
     registerIpc(() => backend)
-    window = createWindow()
+    mainWindow = createMainWindow()
     await backend.start()
   })
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) window = createWindow()
+    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow()
   })
 
   app.on('window-all-closed', () => {
@@ -194,6 +300,7 @@ if (!singleInstance) {
   app.on('before-quit', (event) => {
     if (allowQuit) return
     event.preventDefault()
+    hideCompact()
     void (async () => {
       await backend?.stop()
       allowQuit = true

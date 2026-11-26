@@ -475,29 +475,74 @@ Decisiones tomadas al implementarlo:
    tomaba durante la transición de color de 120 ms. La prueba ahora espera a que
    asiente antes de fotografiar.
 
-### Fase 5 — Pantalla Captura (2 días)
+### Fase 5 — Pantalla Captura — **hecha**
 
-1. Cabecera con estado (`LISTO PARA GRABAR`, `GRABANDO`, `TRANSCRIBIENDO`…) y
-   temporizador grande `HH:MM:SS` con `font-variant-numeric: tabular-nums`.
-2. Tarjeta **Fuentes de audio**: dos `Select` (salida de reunión / micrófono) +
-   botón "Actualizar dispositivos" (evento `devices`).
-3. Dos medidores: barra por canal con `dBFS` numérico, animación suave desde
-   `capture.levels` (interpolar entre paquetes de 250 ms), color de aviso bajo
-   `SILENCE_PEAK`/`VERY_LOW_PEAK` (importar umbrales desde el daemon vía
-   `settings`, no duplicarlos a mano).
-4. Opciones: resumen, transcripción mejorada (oculta si proveedor = Google),
-   auto-stop por silencio, pregunta de voz — reproducir la lógica de
-   `_supports_transcript_cleanup`.
-5. Avisos: canal silencioso, loopback estancado, sin voz, disco bajo, tope de
-   duración, auto-stop ejecutado, warnings de post-captura.
-6. Acciones: **Iniciar grabación** / **Detener y procesar** /
-   **Abrir carpeta de resultados**, con las mismas guardas de estado.
-7. `CompactRecording` (ventana 320×116, frameless, `alwaysOnTop`, sin foco):
-   se muestra al minimizar durante `recording`, con tiempo, barras, botón
-   "Volver". Cerrada al detener, restaurar o cerrar la app.
-8. Diálogo "¿Continúa la reunión?" con **Sí** / **Detener y procesar**.
-9. Verificación: grabación sintética real (10 s) → WAV/MP3 + transcripción;
-   minimizar/restaurar repetido sin ventanas huérfanas.
+1. `screens/Capture.tsx`: una tarjeta de estado que reúne el `StatusPill` con el
+   título que manda el motor, el detalle, el temporizador grande `HH:MM:SS`
+   (`role="timer"`, `tabular-nums`) y **las acciones en la misma tarjeta**. La
+   fila de botones que estaba al pie de la página se movió aquí: en una ventana
+   de 760 px el CTA principal quedaba por debajo del pliegue, detrás de tres
+   tarjetas de configuración. También muestra la barra de progreso de
+   `stopping`/`processing` con segundos procesados y totales.
+2. `components/Meter.tsx` + `lib/levels.ts`: conversión a dBFS, barra en escala
+   **logarítmica** (mitad de barra no es mitad de volumen), marca del pico de la
+   sesión y color según `channelStatus`. Los umbrales **no** se duplican: el
+   daemon publica `settings.levels = {silencePeak, veryLowPeak}` con
+   `SILENCE_PEAK`/`VERY_LOW_PEAK`, así que el medidor y el aviso del motor
+   coinciden siempre.
+3. `state/useCapture.ts`: selección de dispositivos y opciones de sesión.
+   Arranca con los predeterminados que reporta el motor, pide `devices.list` y
+   `settings.get` una vez por vida del motor, oculta «transcripción mejorada»
+   cuando `cleanupSupported` es falso y reproduce las guardas del daemon
+   (`canStart` exige motor listo y ambas fuentes; `canStop` sólo en `recording`).
+4. Tarjeta **Fuentes de audio** con dos `Select` nativos y «Actualizar»; los
+   errores de enumeración (`devices.errors`) se listan bajo los selectores, y una
+   lista vacía muestra una opción deshabilitada en vez de un `placeholder`
+   inexistente en `<select>`.
+5. Opciones con cuatro `Switch` (resumen, transcripción mejorada, auto-stop por
+   silencio, pregunta de voz) cuyas etiquetas citan los umbrales reales
+   (`10 min sin audio`, `2 min sin voz`) leídos de `settings.thresholds`.
+6. Avisos: `capture.notices.notice` (canal silencioso, loopback estancado, disco
+   bajo, tope de duración), `capture.saved.warnings` y `failed`.
+7. Diálogo «¿Continúa la reunión?» alimentado por `voice.prompt`: **Escape y el
+   fondo significan «sigue grabando»** (`capture.voiceAnswer {continue: true}`);
+   sólo el botón explícito detiene y procesa.
+8. Al llegar `meeting.complete` la tarjeta de resultado se desplaza a la vista
+   (`scrollIntoView`) y ofrece abrir la carpeta, la transcripción, el informe y
+   el análisis mediante el nuevo `app:open-path`.
+9. `compact.html` + `screens/CompactRecording.tsx`: la píldora de 320×116 al
+   minimizar durante `recording` (frameless, `alwaysOnTop`, `showInactive`,
+   `skipTaskbar`, esquina inferior derecha del área de trabajo). Zona de
+   arrastre (`.drag`), tiempo, dos mini barras y «Volver» → `app:show-main`. Si
+   llega `voice.prompt` mientras está minimizada, la píldora misma ofrece
+   «Sigue»/«Detener»: dejar la pregunta esperando en una ventana oculta
+   terminaría la reunión sin que el usuario la viera. La ventana vive en
+   `main/index.ts` (`showCompact`/`hideCompact`), no en un `main/compact.ts`
+   aparte, porque comparte el estado del motor y el preload.
+10. Verificación: **86 tests de vitest** (`test/levels.test.ts` cubre dBFS,
+    escala, umbrales, reloj y progreso) y **3 e2e**: el de captura inicia la
+    grabación, comprueba que el reloj avanza y los medidores salen del suelo,
+    minimiza (aparece la píldora, se ve el tiempo y «Volver» la cierra) y
+    detiene hasta llegar a «Resultado de la reunión».
+11. Hallazgo: `useEngine()` devuelve un objeto nuevo en cada render, así que un
+    `useEffect` con `[engine]` se disparaba con cada fotograma de niveles (4 Hz)
+    y cada `devices.list` producía un payload nuevo: livelock. `useCapture`
+    ahora depende de `status.kind === 'ready'` y de un `ref`, y usa arrays vacíos
+    estables para `devices === null`.
+12. Hallazgo: al terminar, el último `capture.levels` sigue en el estado y los
+    medidores mostraban «Señal correcta» con el pico de una reunión ya cerrada.
+    Ahora se condicionan a `active` (barra vacía, «En espera»).
+13. Hallazgo: la captura de pantalla del estado «terminada» seguía mostrando las
+    barras llenas. El DOM era correcto (`width: 0%`): la región ocluida no se
+    había recompuesto. Antes de perseguir un fallo de pintado conviene leer el
+    DOM.
+14. Hallazgo: `getByText('GRABANDO')` fallaba por ambigüedad porque Playwright
+    compara texto **sin distinguir mayúsculas y como subcadena**, y la ayuda
+    «…siga grabando silencio» también coincidía. Se usa `exact: true`.
+15. Hallazgo: en la prueba, `restore()` no siempre escondía la píldora porque el
+    evento `restore` no es fiable dentro de la transición de minimizado.
+    Pulsar «Volver» de la píldora (`app:show-main`) es a la vez el camino real y
+    determinista.
 
 ### Fase 6 — Biblioteca de reuniones (2,5 días)
 

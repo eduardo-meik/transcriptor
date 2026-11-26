@@ -59,15 +59,17 @@ brown.
 
 ## Desktop app (Electron, in progress)
 
-`desktop/` holds the Electron front end. Today it is a shell that starts the
-engine, follows its events and shows what it reports; the Tkinter window below
-is still the window that records and processes meetings.
+`desktop/` holds the Electron front end, built as Quique. The capture screen is
+live: it picks the two audio sources the engine reports, shows the live meters
+and options, records, and ends with the transcript, report and analysis. The
+Tkinter window below still exists and still works; the remaining screens
+(meetings library, file transcription, glossary, settings) are on the way.
 
 ```bash
 pnpm --dir desktop install
 pnpm --dir desktop dev     # dev server plus Electron
 pnpm --dir desktop build   # out/main, out/preload, out/renderer
-pnpm --dir desktop test    # vitest: framing, interpreter lookup, protocol, tokens
+pnpm --dir desktop test    # vitest: framing, interpreter lookup, protocol, tokens, levels
 pnpm --dir desktop e2e     # Playwright against the fake engine
 ```
 
@@ -78,6 +80,13 @@ component page directly, which is where the design system can be checked in both
 themes; `?dev=1` does the same from a reload. If the engine cannot start, the
 window shows the exact command it tried, the way to create the environment and
 the path of the log.
+
+While a meeting records, minimising the window brings up a 320×116 pill in the
+bottom-right corner of the work area: elapsed time, one bar per channel and a
+"Volver" button back to the window. It never takes focus, so the app being used
+in the background keeps it, and it disappears when the capture stops or the
+window is restored. If the engine asks "does the meeting continue?" while the
+window is minimised, the pill offers the same two answers.
 
 ### Design system
 
@@ -93,10 +102,13 @@ the dark theme stays justified instead of becoming folklore.
 
 Components (`desktop/src/renderer/src/components/`): `Button`/`IconButton`,
 `Card`, `EmptyState`, `Skeleton`, `DescriptionRow`, `StatusPill`, `Toast`,
-`Select`, `Switch`, `Tabs`, `Dialog`, `ConfirmDialog`, `SearchDialog`,
+`Select`, `Switch`, `Tabs`, `Dialog`, `ConfirmDialog`, `SearchDialog`, `Meter`,
 `Sidebar`, `Toolbar`, `Shell` and the icon set. Dialogs are native `<dialog>`
 elements, which brings the focus trap, Escape and the top layer without a
-library; tabs use the WAI-ARIA roving-tabindex pattern.
+library; tabs use the WAI-ARIA roving-tabindex pattern. The meters scale on
+decibels, not on linear amplitude, and take their "silent" and "very quiet"
+thresholds from the engine's `settings.levels`, so a bar never disagrees with a
+warning.
 
 ## Meeting Assistant
 

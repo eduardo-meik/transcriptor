@@ -12,6 +12,8 @@ const api: MeikApi = {
   events: EVENT_NAMES,
   app: {
     info: () => ipcRenderer.invoke('app:info'),
+    openPath: (path: string) => ipcRenderer.invoke('app:open-path', path),
+    showMain: () => ipcRenderer.invoke('app:show-main'),
   },
   engine: {
     status: () => ipcRenderer.invoke('engine:status'),

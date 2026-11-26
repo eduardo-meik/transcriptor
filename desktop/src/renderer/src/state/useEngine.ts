@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   CaptureLevelsPayload,
+  CaptureNoticesPayload,
+  CaptureSavedPayload,
   CommandName,
   CommandPayloads,
   DevicesPayload,
   EngineStatus,
   EventName,
+  FailedPayload,
+  MeetingCompletePayload,
+  ProgressPayload,
   ReadyPayload,
   SettingsPayload,
   StatePayload,
+  VoicePromptPayload,
 } from '../../../shared/protocol'
 
 export interface EngineLogEntry {
@@ -24,8 +30,15 @@ export interface EngineSnapshot {
   devices: DevicesPayload | null
   settings: SettingsPayload | null
   levels: CaptureLevelsPayload | null
+  notices: CaptureNoticesPayload | null
+  saved: CaptureSavedPayload | null
+  progress: ProgressPayload | null
+  complete: MeetingCompletePayload | null
+  lastFailure: FailedPayload | null
+  voicePrompt: VoicePromptPayload | null
   log: EngineLogEntry[]
   restart: () => Promise<void>
+  dismissVoicePrompt: () => void
   send: <K extends CommandName>(cmd: K, payload?: CommandPayloads[K]) => Promise<boolean>
 }
 
@@ -43,6 +56,12 @@ export function useEngine(): EngineSnapshot {
   const [devices, setDevices] = useState<DevicesPayload | null>(null)
   const [settings, setSettings] = useState<SettingsPayload | null>(null)
   const [levels, setLevels] = useState<CaptureLevelsPayload | null>(null)
+  const [notices, setNotices] = useState<CaptureNoticesPayload | null>(null)
+  const [saved, setSaved] = useState<CaptureSavedPayload | null>(null)
+  const [progress, setProgress] = useState<ProgressPayload | null>(null)
+  const [complete, setComplete] = useState<MeetingCompletePayload | null>(null)
+  const [lastFailure, setLastFailure] = useState<FailedPayload | null>(null)
+  const [voicePrompt, setVoicePrompt] = useState<VoicePromptPayload | null>(null)
   const [log, setLog] = useState<EngineLogEntry[]>([])
   const nextId = useRef(0)
 
@@ -76,7 +95,30 @@ export function useEngine(): EngineSnapshot {
         case 'capture.levels':
           setLevels(frame.payload)
           return
+        case 'capture.notices':
+          setNotices(frame.payload)
+          return
+        case 'capture.saved':
+          setSaved(frame.payload)
+          setNotices(null)
+          append(frame.event, frame.payload.warnings.length === 0 ? 'sin avisos' : frame.payload.warnings[0]!)
+          return
+        case 'progress':
+          setProgress(frame.payload)
+          return
+        case 'meeting.complete':
+          setComplete(frame.payload)
+          setProgress(null)
+          append(frame.event, frame.payload.outputDir)
+          return
+        case 'voice.prompt':
+          setVoicePrompt(frame.payload)
+          return
+        case 'voice.dismiss':
+          setVoicePrompt(null)
+          return
         case 'failed':
+          setLastFailure(frame.payload)
           append(frame.event, frame.payload.message)
           return
         default:
@@ -100,13 +142,38 @@ export function useEngine(): EngineSnapshot {
     setDevices(null)
     setSettings(null)
     setLevels(null)
+    setNotices(null)
+    setSaved(null)
+    setProgress(null)
+    setComplete(null)
+    setLastFailure(null)
+    setVoicePrompt(null)
     setStatus(await window.meik.engine.restart())
   }, [])
+
+  const dismissVoicePrompt = useCallback(() => setVoicePrompt(null), [])
 
   const send = useCallback(
     <K extends CommandName>(cmd: K, payload?: CommandPayloads[K]) => window.meik.engine.send(cmd, payload),
     [],
   )
 
-  return { status, ready, state, devices, settings, levels, log, restart, send }
+  return {
+    status,
+    ready,
+    state,
+    devices,
+    settings,
+    levels,
+    notices,
+    saved,
+    progress,
+    complete,
+    lastFailure,
+    voicePrompt,
+    log,
+    restart,
+    dismissVoicePrompt,
+    send,
+  }
 }

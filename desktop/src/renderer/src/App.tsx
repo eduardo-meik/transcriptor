@@ -5,6 +5,7 @@ import { IconBook, IconMeetings, IconMicrophone, IconSettings, IconWave } from '
 import { Shell, useWorkspaceShortcuts, type NavItem } from './components/Navigation'
 import { SearchDialog, type SearchItem } from './components/SearchDialog'
 import { useEngine } from './state/useEngine'
+import { Capture } from './screens/Capture'
 import type { EngineStatus } from '../../shared/protocol'
 
 interface Section {
@@ -107,8 +108,8 @@ export function App() {
           </div>
         }
       >
-        <div className="mx-auto w-full max-w-[860px] px-6 py-8">
-          {engine.status.kind === 'failed' ? (
+        {engine.status.kind === 'failed' ? (
+          <div className="mx-auto w-full max-w-[860px] px-6 py-8">
             <EmptyState
               icon={<IconSettings />}
               title="No se pudo iniciar el motor"
@@ -123,14 +124,18 @@ export function App() {
                 </button>
               }
             />
-          ) : (
+          </div>
+        ) : section.id === 'capture' ? (
+          <Capture engine={engine} />
+        ) : (
+          <div className="mx-auto w-full max-w-[860px] px-6 py-8">
             <EmptyState
               icon={section.icon}
               title={`${section.title} llega en la ${section.phase}`}
               description={section.description}
             />
-          )}
-        </div>
+          </div>
+        )}
       </Shell>
 
       <SearchDialog

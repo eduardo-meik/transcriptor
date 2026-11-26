@@ -38,7 +38,13 @@ export default defineConfig({
       },
     ],
     build: {
-      rollupOptions: { input: resolve('src/renderer/index.html') },
+      rollupOptions: {
+        input: {
+          index: resolve('src/renderer/index.html'),
+          // The always-on-top pill shown while the meeting records minimised.
+          compact: resolve('src/renderer/compact.html'),
+        },
+      },
     },
   },
 })

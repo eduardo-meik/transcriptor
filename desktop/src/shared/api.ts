@@ -20,6 +20,10 @@ export interface MeikApi {
   events: readonly EventName[]
   app: {
     info(): Promise<AppInfo>
+    /** Open a folder or file with the OS handler; false when it failed. */
+    openPath(path: string): Promise<boolean>
+    /** Bring the main window back, used by the compact recording pill. */
+    showMain(): Promise<boolean>
   }
   engine: {
     status(): Promise<EngineStatus>

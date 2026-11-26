@@ -11,31 +11,19 @@ import re
 import threading
 import time
 import tkinter as tk
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
-from typing import TypeAlias
 
 import sounddevice as sd
-import soundfile as sf
 
 from core.audio_optimizer import (
-    AudioOptimizationError,
     AudioOptimizationReport,
     optimize_wav_files,
-    read_mp3_duration,
 )
 from core.audio_recorder import AudioDeviceSelection, AudioRecorderError, MeetingAudioRecorder
-from core.capture_quality import (
-    SILENCE_PEAK,
-    VERY_LOW_PEAK,
-    audio_drop_warning,
-    capture_warnings,
-    input_overflow_warning,
-    loopback_reconnect_warning,
-    loopback_stall_warning,
-)
+from core.capture_quality import SILENCE_PEAK, VERY_LOW_PEAK
 from core.capture_watch import CaptureDecision, CaptureSnapshot, CaptureWatch
 from core.config import (
     AppConfig,
@@ -47,7 +35,28 @@ from core.config import (
     save_glossary_entries,
 )
 from core.logging_setup import configure_logging
-from core.summarizer import CLEANED_TRANSCRIPT_FILENAME, MeetingSummarizer, SummaryConfig
+from core.meeting_events import (
+    AudioOptimizationComplete,
+    CaptureSaved,
+    MeetingComplete,
+    MeetingMessage,
+    OperationFailed,
+    ProcessingPhase,
+    RecordingStarted,
+    TranscriptionComplete,
+    TranscriptionProgress,
+)
+from core.meeting_session import MeetingSession, MeetingSessionOptions
+from core.meetings import (
+    MEETING_TITLE_FILENAME,
+    MeetingEntry,
+    derive_meeting_title as derive_meeting_title,  # re-export: lo usan los tests y el CLI
+    format_elapsed,
+    format_meeting_duration,
+    list_meetings,
+    saved_meeting_audio,
+)
+from core.summarizer import MeetingSummarizer, SummaryConfig
 from core.storage import free_disk_gb
 from core.transcriber import FasterWhisperTranscriber, TranscriptionConfig
 
@@ -70,85 +79,6 @@ def _configure_windows_app_identity() -> None:
         raise OSError(f"Could not set Windows application identity (HRESULT {result:#x})")
 
 
-@dataclass(frozen=True)
-class RecordingStarted:
-    system_name: str
-
-
-@dataclass(frozen=True)
-class CaptureSaved:
-    audio_path: Path
-    warnings: list[str]
-
-
-@dataclass(frozen=True)
-class ProcessingPhase:
-    title: str
-    detail: str
-    state: str
-
-
-@dataclass(frozen=True)
-class TranscriptionProgress:
-    processed_seconds: float
-    total_seconds: float
-
-
-@dataclass(frozen=True)
-class MeetingComplete:
-    output_dir: Path
-    transcript: Path
-    report: Path | None
-    analysis: Path | None
-    storage_optimization: AudioOptimizationReport = AudioOptimizationReport(converted=(), warnings=())
-
-
-@dataclass(frozen=True)
-class OperationFailed:
-    message: str
-    storage_optimization: AudioOptimizationReport = AudioOptimizationReport(converted=(), warnings=())
-
-
-@dataclass(frozen=True)
-class AudioOptimizationComplete:
-    output_dir: Path
-    report: AudioOptimizationReport
-
-
-@dataclass(frozen=True)
-class TranscriptionComplete:
-    output_dir: Path
-    transcript: Path
-
-
-@dataclass(frozen=True)
-class MeetingEntry:
-    title: str
-    meeting_date: datetime
-    duration_seconds: float | None
-    transcript_path: Path
-    summary_path: Path | None
-    improved_path: Path | None = None
-
-
-MEETING_TITLE_FILENAME = "meeting_title.txt"
-
-
-GuiMessage: TypeAlias = (
-    RecordingStarted | CaptureSaved | ProcessingPhase | TranscriptionProgress | MeetingComplete | OperationFailed
-    | AudioOptimizationComplete | TranscriptionComplete
-)
-
-
-def format_elapsed(seconds: float) -> str:
-    """Format elapsed time as an hours-aware meeting timer."""
-
-    total_seconds = max(0, int(seconds))
-    hours, remainder = divmod(total_seconds, 3600)
-    minutes, seconds_part = divmod(remainder, 60)
-    return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}"
-
-
 def _dbfs(level: float) -> str:
     if level <= 0:
         return "-inf dBFS"
@@ -159,135 +89,13 @@ def _device_label(index: int, name: str) -> str:
     return f"{' '.join(name.split())}  [{index}]"
 
 
-def saved_meeting_audio(output_dir: Path) -> tuple[list[tuple[str, Path | None]], Path | None]:
-    """Choose one saved file per source, preferring WAV over its MP3 replacement."""
-
-    def find(*stems: str) -> Path | None:
-        for stem in stems:
-            for extension in (".wav", ".mp3"):
-                path = output_dir / (stem + extension)
-                if path.is_file():
-                    return path
-        return None
-
-    tracks = [
-        ("Yo", find("microphone_raw")),
-        ("Participantes", find("system_loopback_raw", "system_raw", "system_loopback")),
-    ]
-    return tracks, find("meeting_audio")
-
-
-def list_meetings(output_root: Path) -> list[MeetingEntry]:
-    """Find transcripts and saved recordings awaiting transcription."""
-
-    if not output_root.exists():
-        return []
-
-    entries: list[MeetingEntry] = []
-    for meeting_dir in output_root.iterdir():
-        if not meeting_dir.is_dir():
-            continue
-        transcript_path = meeting_dir / "transcript_raw.md"
-        tracks, mixed_audio = saved_meeting_audio(meeting_dir)
-        audio_paths = [path for _label, path in tracks if path is not None]
-        if not transcript_path.is_file() and not audio_paths and mixed_audio is None:
-            continue
-
-        title = meeting_dir.name
-        if transcript_path.is_file():
-            try:
-                title = derive_meeting_title(transcript_path.read_text(encoding="utf-8-sig"))
-            except (OSError, UnicodeError) as exc:
-                logger.warning("Could not read meeting transcript %s to derive its title: %s", transcript_path, exc)
-
-        title_path = meeting_dir / MEETING_TITLE_FILENAME
-        if title_path.is_file():
-            try:
-                manual_title = title_path.read_text(encoding="utf-8-sig").strip()
-            except (OSError, UnicodeError) as exc:
-                logger.warning("Could not read manual meeting title %s: %s", title_path, exc)
-            else:
-                if manual_title:
-                    title = manual_title
-                else:
-                    logger.warning("Ignoring empty manual meeting title in %s", title_path)
-
-        try:
-            meeting_date = datetime.strptime(meeting_dir.name, "%Y%m%d_%H%M%S")
-        except ValueError:
-            meeting_date = datetime.fromtimestamp(meeting_dir.stat().st_mtime)
-
-        duration_seconds: float | None = None
-        for audio_path in [mixed_audio] if mixed_audio is not None else audio_paths:
-            try:
-                if audio_path.suffix.casefold() == ".wav":
-                    duration_seconds = max(duration_seconds or 0, sf.info(audio_path).duration)
-                else:
-                    duration_seconds = max(duration_seconds or 0, read_mp3_duration(audio_path))
-            except (AudioOptimizationError, OSError, RuntimeError) as exc:
-                logger.warning("Could not read meeting audio duration from %s: %s", audio_path, exc)
-
-        summary_path = meeting_dir / "meeting_report.md"
-        improved_path = meeting_dir / CLEANED_TRANSCRIPT_FILENAME
-        entries.append(
-            MeetingEntry(
-                title=title,
-                meeting_date=meeting_date,
-                duration_seconds=duration_seconds,
-                transcript_path=transcript_path,
-                summary_path=summary_path if summary_path.is_file() else None,
-                improved_path=improved_path if improved_path.is_file() else None,
-            )
-        )
-
-    return sorted(entries, key=lambda entry: entry.meeting_date, reverse=True)
-
-
-def derive_meeting_title(markdown: str, max_length: int = 72) -> str:
-    """Create a short local title from the first substantial transcript sentence."""
-
-    transcript = markdown.split("---", maxsplit=1)[-1]
-    fallback = "Reunión sin título"
-    for line in transcript.splitlines():
-        candidate = line.strip()
-        if not candidate or candidate.startswith("#") or candidate.startswith("**"):
-            continue
-        candidate = re.sub(r"[*_`>#]", "", candidate)
-        candidate = re.sub(r"^(?:(?:ya|sí|si|eh|mmm|mm|bueno)[,.\s]+)+", "", candidate, flags=re.IGNORECASE)
-        if not candidate:
-            continue
-        fallback = candidate
-        for sentence in re.split(r"(?<=[.!?])\s+", candidate):
-            words = re.findall(r"[^\W_]+", sentence, flags=re.UNICODE)
-            if len(words) >= 4:
-                candidate = sentence.strip(" \t\"'“”")
-                break
-        else:
-            words = candidate.split()
-            if len(words) < 4:
-                continue
-            candidate = " ".join(words[:10]).strip(" \t\"'“”")
-
-        candidate = candidate.rstrip(" .!?")
-        if len(candidate) > max_length:
-            candidate = candidate[: max_length - 1].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
-        return candidate[:1].upper() + candidate[1:]
-    return fallback[:max_length]
-
-
-def format_meeting_duration(seconds: float | None) -> str:
-    if seconds is None:
-        return "—"
-    return format_elapsed(seconds)
-
-
 class MeetingControlApp:
     """Tkinter UI that runs recording and post-processing off the UI thread."""
 
     def __init__(self, root: tk.Tk, config: AppConfig) -> None:
         self.root = root
         self.config = config
-        self._messages: queue.Queue[GuiMessage] = queue.Queue()
+        self._messages: queue.Queue[MeetingMessage] = queue.Queue()
         self._recorder: MeetingAudioRecorder | None = None
         self._output_dir: Path | None = None
         self._state = "idle"
@@ -1616,100 +1424,26 @@ class MeetingControlApp:
     def _process_recording_worker(self) -> None:
         recorder = self._recorder
         output_dir = self._output_dir
-        summary_enabled = self._session_summary_enabled
-        cleanup_enabled = self._session_cleanup_enabled
         if recorder is None or output_dir is None:
             self._messages.put(OperationFailed("No hay una grabacion activa para procesar."))
             return
-        try:
-            recording = recorder.stop()
-            warnings = capture_warnings(recorder.session_peaks())
-            stall_warning = loopback_stall_warning(
-                recording.system_stalled_seconds,
-                recording.duration_seconds,
-                self.config.loopback_stall_seconds,
-            )
-            if stall_warning:
-                warnings.append(stall_warning)
-            reconnect_warning = loopback_reconnect_warning(recording.system_reconnects)
-            if reconnect_warning:
-                warnings.append(reconnect_warning)
-            drop_warning = audio_drop_warning(recording.dropped_blocks)
-            if drop_warning:
-                warnings.append(drop_warning)
-            overflow_warning = input_overflow_warning(recording.input_overflows)
-            if overflow_warning:
-                warnings.append(overflow_warning)
-            self._messages.put(CaptureSaved(recording.mixed_wav, warnings))
-            transcriber = self._create_transcriber(diarize=self.config.enable_diarization)
-            self._messages.put(
-                ProcessingPhase(
-                    "TRANSCRIBIENDO",
-                    "Transcripcion local con diarizacion de participantes...",
-                    "transcribing",
-                )
-            )
-            transcript = transcriber.transcribe_tracks(
-                [("Yo", recording.microphone_raw_wav), ("Participantes", recording.system_raw_wav)],
-                output_dir,
-                fallback_audio=recording.mixed_wav,
-            )
-
-            report_path: Path | None = None
-            analysis_path: Path | None = None
-            if summary_enabled or cleanup_enabled:
-                self._messages.put(
-                    ProcessingPhase(
-                        "GENERANDO INFORMES",
-                        "Mejorando la transcripcion y creando resumen y analisis de la reunion..."
-                        if summary_enabled
-                        else "Generando la transcripcion mejorada...",
-                        "summarizing",
-                    )
-                )
-                summarizer = MeetingSummarizer(
-                    SummaryConfig(
-                        provider=self.config.summary_provider,
-                        anthropic_model=self.config.anthropic_model,
-                        google_model=self.config.google_model,
-                        openrouter_model=self.config.openrouter_model,
-                        cleanup_pass=cleanup_enabled,
-                    )
-                )
-                working_text = transcript.text
-                if cleanup_enabled:
-                    try:
-                        improved_path = summarizer.save_cleaned_transcript(transcript.text, output_dir)
-                    except Exception:
-                        # A failed cleanup must not discard the raw transcript or the report.
-                        logger.exception("Could not save the improved transcript in %s", output_dir)
-                    else:
-                        if improved_path is not None:
-                            working_text = improved_path.read_text(encoding="utf-8-sig").strip()
-                if summary_enabled:
-                    report_path = summarizer.summarize_to_file(working_text, output_dir)
-                    analysis_path = output_dir / "meeting_analysis.md"
-                    analysis_path.write_text(
-                        summarizer.build_meeting_analysis(working_text).strip() + "\n",
-                        encoding="utf-8-sig",
-                    )
-
-        except Exception as exc:
-            logger.exception("Meeting recording or post-processing failed")
-            storage_optimization = self._optimize_audio_after_processing(output_dir)
-            self._messages.put(OperationFailed(str(exc), storage_optimization))
-            return
-
-        storage_optimization = self._optimize_audio_after_processing(output_dir)
-        self._messages.put(
-            MeetingComplete(
-                output_dir,
-                transcript.markdown_path,
-                report_path,
-                analysis_path,
-                storage_optimization,
-            )
-        )
+        # Las factorías se resuelven aquí para que los parches de los tests, que
+        # apuntan a este módulo, sigan interceptando transcripción y resumen.
+        MeetingSession(
+            recorder=recorder,
+            output_dir=output_dir,
+            config=self.config,
+            options=MeetingSessionOptions(
+                summary_enabled=self._session_summary_enabled,
+                cleanup_enabled=self._session_cleanup_enabled,
+            ),
+            emit=self._messages.put,
+            create_transcriber=self._create_transcriber,
+            summarizer_factory=MeetingSummarizer,
+            summary_config_factory=SummaryConfig,
+            optimize=self._optimize_audio_after_processing,
+            log=logger,
+        ).run()
 
     def _supports_transcript_cleanup(self) -> bool:
         """The Google provider has no cleanup pass, so it cannot improve transcripts."""
@@ -1729,9 +1463,6 @@ class MeetingControlApp:
                 diarize=diarize,
                 hf_token=os.getenv("HF_TOKEN"),
             )
-        )
-        transcriber.on_progress = lambda processed, total: self._messages.put(
-            TranscriptionProgress(processed, total)
         )
         return transcriber
 

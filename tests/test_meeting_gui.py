@@ -533,7 +533,7 @@ class MeetingGuiTests(unittest.TestCase):
             )
             (meeting_dir / "meeting_audio.mp3").touch()
 
-            with mock.patch("meeting_gui.read_mp3_duration", return_value=125.0) as read_duration:
+            with mock.patch("core.meetings.read_mp3_duration", return_value=125.0) as read_duration:
                 meetings = list_meetings(Path(temporary_dir))
 
         read_duration.assert_called_once_with(meeting_dir / "meeting_audio.mp3")

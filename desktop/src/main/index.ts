@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, protocol, screen, shell } from 'electron'
+import type { OpenDialogOptions } from 'electron'
 import { createReadStream, readFileSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -8,6 +9,7 @@ import { AUDIO_SCHEME, audioContentType, isInside, parseRange, resolveAudioTarge
 import { engineFake, engineLogPath, projectRoot } from './paths'
 import { TITLE_BAR_HEIGHT, windowChrome } from './window'
 import {
+  FILE_INPUT_EXTENSIONS,
   isCommandName,
   PROTOCOL_VERSION,
   type CommandName,
@@ -37,6 +39,27 @@ let allowQuit = false
 let captureState: StatePayload | null = null
 /** Where the engine writes meetings; `meik-audio://` and `open-path` respect it. */
 let engineOutputRoot: string | null = null
+/**
+ * Files and folders the user picked through a native dialog. Opening them is
+ * what the button says it does; a path the renderer invented is not.
+ */
+const pickedPaths = new Set<string>()
+
+function rememberPicked(target: string): void {
+  pickedPaths.add(resolve(target))
+  pickedPaths.add(resolve(target, '..'))
+}
+
+/** Whether `open-path` may hand this path to the OS. */
+function isOpenable(target: string): boolean {
+  const resolved = resolve(target)
+  if (isInside(projectRoot(), resolved)) return true
+  if (engineOutputRoot !== null && isInside(engineOutputRoot, resolved)) return true
+  for (const picked of pickedPaths) {
+    if (picked === resolved || isInside(picked, resolved)) return true
+  }
+  return false
+}
 
 // The audio scheme must be declared before the app is ready, and it has to be
 // "standard" for the host/path split the resolver relies on.
@@ -305,6 +328,7 @@ function registerIpc(engine: () => EngineBackend | null): void {
     version: app.getVersion(),
     protocol: PROTOCOL_VERSION,
     root: projectRoot(),
+    envPath: join(projectRoot(), '.env'),
     fake: engineFake(),
     titleBarHeight: TITLE_BAR_HEIGHT,
     logPath: engineLogPath(),
@@ -315,14 +339,37 @@ function registerIpc(engine: () => EngineBackend | null): void {
     return true
   })
 
+  ipcMain.handle('app:open-file', async () => {
+    const target = BrowserWindow.getFocusedWindow() ?? mainWindow
+    const options: OpenDialogOptions = {
+      title: 'Elegir un audio o un vídeo',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Audio y vídeo', extensions: FILE_INPUT_EXTENSIONS.map((extension) => extension.slice(1)) },
+        { name: 'Todos los archivos', extensions: ['*'] },
+      ],
+    }
+    const result = target ? await dialog.showOpenDialog(target, options) : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return null
+    rememberPicked(result.filePaths[0])
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('app:pick-folder', async () => {
+    const target = BrowserWindow.getFocusedWindow() ?? mainWindow
+    const options: OpenDialogOptions = {
+      title: 'Elegir la carpeta de destino',
+      properties: ['openDirectory', 'createDirectory'],
+    }
+    const result = target ? await dialog.showOpenDialog(target, options) : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return null
+    rememberPicked(result.filePaths[0])
+    return result.filePaths[0]
+  })
+
   ipcMain.handle('app:open-path', async (_event, target: unknown) => {
     if (typeof target !== 'string' || !target) return false
-    // Only the app's own territory: a renderer should not be able to open an
-    // arbitrary system path with its default handler.
-    const allowed = [engineOutputRoot, projectRoot()].some(
-      (root) => root !== null && isInside(root, target),
-    )
-    if (!allowed) {
+    if (!isOpenable(target)) {
       console.error(`[shell] ruta fuera del ámbito de la app: ${target}`)
       return false
     }

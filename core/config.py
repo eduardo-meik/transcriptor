@@ -47,7 +47,12 @@ def glossary_path() -> Path:
     """Return the glossary file the app reads and writes."""
 
     override = os.getenv("WHISPER_GLOSSARY_PATH")
-    return Path(override).expanduser() if override else DEFAULT_WHISPER_GLOSSARY_PATH
+    if not override:
+        return DEFAULT_WHISPER_GLOSSARY_PATH
+    configured = Path(override).expanduser()
+    # Relative overrides land in the project, like MEIK_OUTPUT_ROOT: a path in
+    # `.env` means the same thing wherever the process was started from.
+    return configured if configured.is_absolute() else PROJECT_ROOT / configured
 
 
 def _entries_from_text(text: str, path: Path) -> list[GlossaryEntry]:

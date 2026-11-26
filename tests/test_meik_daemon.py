@@ -165,6 +165,73 @@ class DaemonFakeMeetingTests(unittest.TestCase):
         self.assertIn("Se revisaron las ventas del trimestre", meetings[0]["title"])
 
 
+class DaemonFileTranscriptionTests(unittest.TestCase):
+    """``files.transcribe`` on a loose file, with the fake engine."""
+
+    def setUp(self) -> None:
+        self._temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self._temporary.name)
+        self.collector = _Collector()
+        self.daemon = MeetingDaemon(
+            config=AppConfig(output_root=self.root / "outputs", enable_diarization=False),
+            send=self.collector.send,
+            fake=True,
+        )
+
+    def tearDown(self) -> None:
+        self.daemon.shutdown()
+        self._temporary.cleanup()
+
+    def run_command(self, cmd: str, **payload) -> None:
+        self.daemon.handle_line(json.dumps({"cmd": cmd, "payload": payload}))
+
+    def _drop_file(self, name: str = "entrevista.mp3") -> Path:
+        source = self.root / name
+        source.write_bytes(b"\x00" * 128)
+        return source
+
+    def test_writes_the_requested_format_and_reports_the_progress(self):
+        source = self._drop_file()
+
+        self.run_command("files.transcribe", path=str(source), format="json", outputDir=str(self.root / "out"))
+
+        complete = self.collector.wait_for("files.complete", timeout=20.0)
+        output = Path(complete["output"])
+        self.assertEqual(output.name, "entrevista_transcription.json")
+        self.assertTrue(output.is_file())
+        self.assertEqual(complete["format"], "json")
+        self.assertEqual(complete["source"], str(source))
+        self.assertIn("Se revisaron las ventas del trimestre", complete["text"])
+        self.assertTrue(self.collector.payloads("files.progress"))
+        self.assertEqual(self.daemon.state, "idle")
+
+    def test_writes_subtitles_with_the_fake_segments(self):
+        source = self._drop_file("clase.wav")
+
+        self.run_command("files.transcribe", path=str(source), format="srt", outputDir=str(self.root / "out"))
+
+        complete = self.collector.wait_for("files.complete", timeout=20.0)
+        body = Path(complete["output"]).read_text(encoding="utf-8")
+        self.assertIn("00:00:00,000 --> 00:00:02,000", body)
+        self.assertIn("Se revisaron las ventas del trimestre", body)
+
+    def test_rejects_an_unsupported_file_without_touching_the_engine(self):
+        notes = self.root / "notas.txt"
+        notes.write_text("hola", encoding="utf-8")
+
+        self.run_command("files.transcribe", path=str(notes), format="txt")
+
+        self.assertIn("Formato no compatible", self.collector.payloads("failed")[-1]["message"])
+        self.assertEqual(self.collector.payloads("files.complete"), [])
+
+    def test_rejects_an_unknown_output_format_and_a_missing_path(self):
+        self.run_command("files.transcribe", path=str(self._drop_file()), format="docx")
+        self.assertIn("Formato de salida desconocido", self.collector.payloads("failed")[-1]["message"])
+
+        self.run_command("files.transcribe", format="txt")
+        self.assertIn("necesita la ruta", self.collector.payloads("failed")[-1]["message"])
+
+
 class DaemonPathTests(unittest.TestCase):
     def test_meeting_path_refuses_names_outside_the_output_root(self):
         with tempfile.TemporaryDirectory() as temporary_dir:

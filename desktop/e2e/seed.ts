@@ -57,6 +57,15 @@ export interface SeedOptions {
   audioOnlyDir?: string
 }
 
+/** A loose file for the Transcribe screen; the fake engine never reads it. */
+export const LOOSE_FILE = 'muestra.mp3'
+
+export function seedLooseFile(outputRoot: string): string {
+  const path = join(outputRoot, LOOSE_FILE)
+  writeFileSync(path, Buffer.alloc(256), 'utf8')
+  return path
+}
+
 /** Two meetings: one complete, one waiting to be transcribed. */
 export function seedMeetings(outputRoot: string, options: SeedOptions = {}): void {
   const completeDir = join(outputRoot, options.completeDir ?? '20261126_091017')

@@ -284,8 +284,8 @@ Comandos (`{"cmd": "...", "payload": {...}}`):
 | `glossary.list` | — | evento `glossary` |
 | `glossary.save` | `{"entries":[{"term":"OKR","variants":["okr","o ke r"]}]}` | evento `glossary` |
 | `settings.get` | — | evento `settings` |
+| `files.transcribe` | `{"path":"C:/…/video.mp4","format":"srt","outputDir":"…","model":"base","language":"es"}` | `files.progress` → `files.complete` / `failed` |
 | `app.quit` | — | cierre ordenado |
-| `files.transcribe` | `{"path":"C:/…/video.mp4","format":"srt","outputDir":"…"}` | **pendiente: Fase 7** |
 
 Eventos (`{"event": "...", "payload": {...}}`):
 
@@ -309,6 +309,8 @@ Eventos (`{"event": "...", "payload": {...}}`):
 | `document` | `{"dir":"…","kind":"report","path":"…","text":"…"}` |
 | `search` | `{"query":"…","results":[{"dir","title","date","snippet"}]}` |
 | `glossary` | `{"path":"…","entries":[{"term":"OKR","variants":["okr"]}]}` |
+| `files.progress` | `{"processedSeconds":…,"totalSeconds":…}` |
+| `files.complete` | `{"source":"…","output":"…","outputDir":"…","format":"srt","text":"…"}` |
 | `settings` | `{"outputRoot","language","whisperModel","device","computeType","diarization","provider","anthropicModel","googleModel","openrouterModel","cleanupSupported","thresholds":{…},"levels":{"silencePeak":0.0005,"veryLowPeak":0.01},"logPath","ffmpeg":true}` |
 
 Decisiones tomadas al implementarlo:
@@ -610,29 +612,45 @@ Decisiones tomadas al implementarlo:
 12. `hasAnalysis` y `path` se añadieron al payload de `meetings`: las pestañas se
     construyen con indicadores y el front end no compone rutas por su cuenta.
 
-### Fase 7 — Transcribir archivo (1,5 días)
+### Fase 7 — Transcribir archivo — **hecha**
 
-1. `core/file_transcription.py`:
-   - detección de formato con `VIDEO_FORMATS`/`AUDIO_FORMATS`;
-   - extracción de audio del video con FFmpeg (`_ffmpeg_executable()` de
-     `core/transcriber.py`), a WAV temporal;
-   - transcripción con `FasterWhisperTranscriber.transcribe()` (mismo modelo,
-     dispositivo y glosario que las reuniones, en lugar del paquete `whisper`
-     que usa `transcriptor.py`);
-   - escritura de `txt|srt|vtt|json` reutilizando los formateadores de
-     `transcriptor.py` (`format_timestamp`, `write_srt`, `write_vtt`,
-     `write_json`), sin importar `whisper`.
-2. Comando `files.transcribe` en el daemon con `on_progress` (minutos
-   procesados / total) y eventos `files.progress` / `files.complete`.
-3. Pantalla **Transcribir**: zona de arrastrar y soltar + `dialog.showOpenDialog`
-   en main (el daemon sólo recibe rutas), selector de modelo, formato de salida,
-   carpeta destino (por defecto la del archivo), idioma, botón **Transcribir**,
-   progreso y vista previa del resultado con "Abrir archivo" / "Mostrar en
-   carpeta".
-4. `transcriptor.py` se conserva como CLI legado, igual que la GUI Tkinter.
-5. Verificación: un `.mp4` real (por ejemplo el `WhatsApp Audio … .mp4` del
-   repo) a `srt` y a `txt`; un `.mp3` a `json`; archivo no soportado muestra
-   error claro sin dejar temporales.
+1. `core/file_transcription.py`: detecta el formato con `VIDEO_FORMATS`/`AUDIO_FORMATS`
+   (los mismos del CLI legado), extrae el audio de un vídeo con FFmpeg a un WAV
+   mono de 16 kHz, transcribe con `FasterWhisperTranscriber` —el modelo, el
+   dispositivo y el glosario de las reuniones— y escribe **un solo** archivo en
+   el formato pedido. Los intermedios del motor van a un directorio temporal, así
+   que el destino sólo recibe `nombre_transcription.{txt,srt,vtt,json}`.
+2. Los escritores (`format_timestamp`, `srt_text`, `vtt_text`, `json_text`) viven
+   en ese módulo y `transcriptor.py` los importa: una sola implementación de la
+   coma decimal del SRT y del `WEBVTT`. El CLI legado sigue funcionando con los
+   mismos nombres (`write_srt`, `write_vtt`).
+3. `TranscriptionResult` gana `segments` con `{start, end, text}` normalizados:
+   sin eso, escribir subtítulos obligaba a reparsear el Markdown de segmentos.
+4. Comando `files.transcribe` (`{path, format, outputDir?, model?, language?}`)
+   con eventos `files.progress` y `files.complete`. Las validaciones —ruta,
+   extensión, formato— ocurren **antes** de crear el worker: un `.txt` no debe
+   esperar a que cargue el modelo para fallar. Corre en hilo trabajador y usa el
+   mismo `state` que las reuniones, así que dos trabajos pesados no se solapan.
+5. Pantalla **Transcribir**: zona de arrastrar y soltar (`webUtils.getPathForFile`
+   en el preload, porque Electron quitó `File.path`), "Elegir archivo" con el
+   diálogo nativo, formato, modelo, idioma, carpeta de destino con su propio
+   diálogo, barra de progreso con tiempos y tarjeta de resultado con vista previa
+   y "Abrir archivo" / "Mostrar en carpeta".
+6. `app:open-path` ahora acepta además los archivos y carpetas que el usuario
+   eligió en un diálogo nativo (`pickedPaths`): el resultado de una transcripción
+   suelta puede vivir fuera del proyecto y aun así abrirse, sin abrir cualquier
+   ruta que el renderer invente.
+7. Verificación: **18 tests nuevos** (15 de `core/file_transcription.py`, 3 del
+   comando) y un e2e que sustituye `dialog.showOpenDialog` dentro del proceso
+   principal para recorrer el camino completo: elegir, transcribir un `.mp3` a
+   SRT, ver el progreso y el resultado, y rechazar un `.txt`. Además, una prueba
+   real con el modelo `base` en CPU: un `.m4a` real a SRT (56 segmentos) y a JSON,
+   un `.mov` real extraído con FFmpeg a TXT, un `.txt` rechazado con el mensaje
+   que lista los formatos y ningún temporal suelto en el destino.
+8. Hallazgo: `WHISPER_GLOSSARY_PATH` relativo se resolvía contra el directorio
+   del proceso, como le pasaba a `MEIK_OUTPUT_ROOT`. Ahora también se resuelve
+   contra `PROJECT_ROOT`, y el e2e apunta el glosario a un archivo temporal para
+   no editar el del repositorio.
 
 ### Fase 8 — Glosario y Ajustes (1,5 días)
 

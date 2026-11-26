@@ -10,6 +10,9 @@ import type {
   EngineStatus,
   EventName,
   FailedPayload,
+  FileCompletePayload,
+  FileProgressPayload,
+  GlossaryPayload,
   MeetingCompletePayload,
   MeetingsPayload,
   OptimizationReport,
@@ -45,6 +48,9 @@ export interface EngineSnapshot {
   search: SearchPayload | null
   transcribeComplete: { outputDir: string; transcript: string } | null
   optimizeComplete: { outputDir: string; optimization: OptimizationReport } | null
+  fileProgress: FileProgressPayload | null
+  fileComplete: FileCompletePayload | null
+  glossary: GlossaryPayload | null
   log: EngineLogEntry[]
   restart: () => Promise<void>
   dismissVoicePrompt: () => void
@@ -79,6 +85,9 @@ export function useEngine(): EngineSnapshot {
     outputDir: string
     optimization: OptimizationReport
   } | null>(null)
+  const [fileProgress, setFileProgress] = useState<FileProgressPayload | null>(null)
+  const [fileComplete, setFileComplete] = useState<FileCompletePayload | null>(null)
+  const [glossary, setGlossary] = useState<GlossaryPayload | null>(null)
   const [log, setLog] = useState<EngineLogEntry[]>([])
   const nextId = useRef(0)
 
@@ -104,6 +113,10 @@ export function useEngine(): EngineSnapshot {
         case 'devices':
           setDevices(frame.payload)
           append(frame.event, `${frame.payload.loopback.length} salidas · ${frame.payload.microphones.length} micrófonos`)
+          return
+        case 'glossary':
+          setGlossary(frame.payload)
+          append(frame.event, `${frame.payload.entries.length} términos`)
           return
         case 'settings':
           setSettings(frame.payload)
@@ -154,6 +167,14 @@ export function useEngine(): EngineSnapshot {
           setOptimizeComplete(frame.payload)
           append(frame.event, frame.payload.outputDir)
           return
+        case 'files.progress':
+          setFileProgress(frame.payload)
+          return
+        case 'files.complete':
+          setFileComplete(frame.payload)
+          setFileProgress(null)
+          append(frame.event, frame.payload.output)
+          return
         case 'failed':
           setLastFailure(frame.payload)
           append(frame.event, frame.payload.message)
@@ -190,6 +211,9 @@ export function useEngine(): EngineSnapshot {
     setSearch(null)
     setTranscribeComplete(null)
     setOptimizeComplete(null)
+    setFileProgress(null)
+    setFileComplete(null)
+    setGlossary(null)
     setStatus(await window.meik.engine.restart())
   }, [])
 
@@ -218,6 +242,9 @@ export function useEngine(): EngineSnapshot {
     search,
     transcribeComplete,
     optimizeComplete,
+    fileProgress,
+    fileComplete,
+    glossary,
     log,
     restart,
     dismissVoicePrompt,

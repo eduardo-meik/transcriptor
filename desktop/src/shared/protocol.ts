@@ -184,6 +184,19 @@ export interface SettingsPayload {
   ffmpeg: boolean
 }
 
+export interface FileProgressPayload {
+  processedSeconds: number
+  totalSeconds: number
+}
+
+export interface FileCompletePayload {
+  source: string
+  output: string
+  outputDir: string
+  format: FileOutputFormat
+  text: string
+}
+
 /** Every event the daemon can emit, keyed by name. */
 export interface EventPayloads {
   ready: ReadyPayload
@@ -205,6 +218,8 @@ export interface EventPayloads {
   search: SearchPayload
   glossary: GlossaryPayload
   settings: SettingsPayload
+  'files.progress': FileProgressPayload
+  'files.complete': FileCompletePayload
 }
 
 export type EventName = keyof EventPayloads
@@ -239,6 +254,8 @@ export const EVENT_NAMES: readonly EventName[] = [
   'search',
   'glossary',
   'settings',
+  'files.progress',
+  'files.complete',
 ]
 
 export function isEventName(value: unknown): value is EventName {
@@ -251,6 +268,32 @@ export interface CaptureOptions {
   silenceStop: boolean
   voicePrompt: boolean
 }
+
+export type FileOutputFormat = 'txt' | 'srt' | 'vtt' | 'json'
+
+/** The extensions the engine can transcribe and the formats it can write. */
+export const FILE_INPUT_EXTENSIONS: readonly string[] = [
+  '.mp4',
+  '.mov',
+  '.m4v',
+  '.avi',
+  '.mkv',
+  '.flv',
+  '.wmv',
+  '.webm',
+  '.3gp',
+  '.mp3',
+  '.wav',
+  '.m4a',
+  '.flac',
+  '.ogg',
+  '.opus',
+  '.wma',
+  '.aac',
+  '.alac',
+]
+
+export const FILE_OUTPUT_FORMATS: readonly FileOutputFormat[] = ['txt', 'srt', 'vtt', 'json']
 
 /** Payload accepted by each command; `undefined` when the command takes none. */
 export interface CommandPayloads {
@@ -274,6 +317,14 @@ export interface CommandPayloads {
   'glossary.list': undefined
   'glossary.save': { entries: GlossaryEntry[] }
   'settings.get': undefined
+  'files.transcribe': {
+    path: string
+    format: FileOutputFormat
+    outputDir?: string
+    /** Model size override; the engine's configured one when omitted. */
+    model?: string
+    language?: string
+  }
   'app.quit': undefined
 }
 
@@ -295,6 +346,7 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   'glossary.list',
   'glossary.save',
   'settings.get',
+  'files.transcribe',
   'app.quit',
 ]
 
@@ -313,6 +365,8 @@ export interface AppInfo {
   version: string
   protocol: number
   root: string
+  /** Absolute path of `.env`, so the window never joins paths itself. */
+  envPath: string
   fake: boolean
   titleBarHeight: number
   logPath: string

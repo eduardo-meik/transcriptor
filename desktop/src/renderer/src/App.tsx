@@ -7,6 +7,7 @@ import { SearchDialog, type SearchItem } from './components/SearchDialog'
 import { useEngine } from './state/useEngine'
 import { Capture } from './screens/Capture'
 import { Meetings } from './screens/Meetings'
+import { Transcribe } from './screens/Transcribe'
 import { formatMeetingDay, matchesMeeting } from './lib/meetings'
 import type { EngineStatus } from '../../shared/protocol'
 
@@ -15,9 +16,7 @@ interface Section {
   label: string
   icon: ReactElement
   title: string
-  /** What the section will do; the screen itself lands in the phase named below. */
   description: string
-  phase: string
 }
 
 const SECTIONS: Section[] = [
@@ -27,7 +26,6 @@ const SECTIONS: Section[] = [
     icon: <IconMicrophone />,
     title: 'Captura',
     description: 'Elegir las fuentes de audio, ver los medidores en vivo y grabar la reunión.',
-    phase: 'Fase 5',
   },
   {
     id: 'meetings',
@@ -35,7 +33,6 @@ const SECTIONS: Section[] = [
     icon: <IconMeetings />,
     title: 'Reuniones',
     description: 'La biblioteca con transcripción, informe, análisis y el audio de cada reunión.',
-    phase: 'Fase 6',
   },
   {
     id: 'transcribe',
@@ -43,7 +40,6 @@ const SECTIONS: Section[] = [
     icon: <IconWave />,
     title: 'Transcribir un archivo',
     description: 'Un audio o vídeo suelto a TXT, SRT, VTT o JSON, con el mismo motor de las reuniones.',
-    phase: 'Fase 7',
   },
   {
     id: 'glossary',
@@ -51,7 +47,6 @@ const SECTIONS: Section[] = [
     icon: <IconBook />,
     title: 'Glosario',
     description: 'Los términos que corrigen la transcripción antes de generar el resumen.',
-    phase: 'Fase 8',
   },
   {
     id: 'settings',
@@ -59,7 +54,6 @@ const SECTIONS: Section[] = [
     icon: <IconSettings />,
     title: 'Ajustes',
     description: 'Modelo, dispositivo, proveedor de resumen y umbrales de la captura.',
-    phase: 'Fase 8',
   },
 ]
 
@@ -190,11 +184,13 @@ export function App() {
           <Capture engine={engine} />
         ) : section.id === 'meetings' ? (
           <Meetings engine={engine} openRequest={openRequest} />
+        ) : section.id === 'transcribe' ? (
+          <Transcribe engine={engine} />
         ) : (
           <div className="mx-auto w-full max-w-[860px] px-6 py-8">
             <EmptyState
               icon={section.icon}
-              title={`${section.title} llega en la ${section.phase}`}
+              title={`${section.title} llega en la próxima fase`}
               description={section.description}
             />
           </div>

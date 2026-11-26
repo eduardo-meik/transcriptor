@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { COMMAND_NAMES, EVENT_NAMES, isCommandName, isEventName } from '../shared/protocol'
 import type { MeikApi } from '../shared/api'
 import type { CommandName, CommandPayloads, EngineEvent, EngineStatus } from '../shared/protocol'
@@ -14,6 +14,16 @@ const api: MeikApi = {
     info: () => ipcRenderer.invoke('app:info'),
     openPath: (path: string) => ipcRenderer.invoke('app:open-path', path),
     showMain: () => ipcRenderer.invoke('app:show-main'),
+    openFile: () => ipcRenderer.invoke('app:open-file'),
+    pickFolder: () => ipcRenderer.invoke('app:pick-folder'),
+    pathForFile: (file: File) => {
+      try {
+        return webUtils.getPathForFile(file)
+      } catch {
+        // A File that never came from the OS (a synthesised drop) has no path.
+        return ''
+      }
+    },
   },
   engine: {
     status: () => ipcRenderer.invoke('engine:status'),

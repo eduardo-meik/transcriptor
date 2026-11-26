@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 import whisper
 
+from core.file_transcription import srt_text, vtt_text
+
 
 # Supported formats
 VIDEO_FORMATS = {'.mp4', '.mov', '.m4v', '.avi', '.mkv', '.flv', '.wmv', '.webm', '.3gp'}
@@ -155,38 +157,16 @@ def transcribe_audio(audio_path, model_size="base", output_dir=None, output_form
 
 def write_srt(segments, output_file):
     """Write segments to SRT subtitle format."""
+
     with open(output_file, "w", encoding="utf-8") as f:
-        for i, segment in enumerate(segments, start=1):
-            start_time = format_timestamp(segment["start"], always_include_hours=True, decimal_marker=",")
-            end_time = format_timestamp(segment["end"], always_include_hours=True, decimal_marker=",")
-            f.write(f"{i}\n")
-            f.write(f"{start_time} --> {end_time}\n")
-            f.write(f"{segment['text'].strip()}\n\n")
+        f.write(srt_text(tuple(segments)))
 
 
 def write_vtt(segments, output_file):
     """Write segments to WebVTT subtitle format."""
+
     with open(output_file, "w", encoding="utf-8") as f:
-        f.write("WEBVTT\n\n")
-        for segment in segments:
-            start_time = format_timestamp(segment["start"])
-            end_time = format_timestamp(segment["end"])
-            f.write(f"{start_time} --> {end_time}\n")
-            f.write(f"{segment['text'].strip()}\n\n")
-
-
-def format_timestamp(seconds, always_include_hours=False, decimal_marker="."):
-    """Convert seconds to timestamp format."""
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    seconds = seconds % 60
-    milliseconds = int((seconds % 1) * 1000)
-    seconds = int(seconds)
-    
-    if always_include_hours or hours > 0:
-        return f"{hours:02d}:{minutes:02d}:{seconds:02d}{decimal_marker}{milliseconds:03d}"
-    else:
-        return f"{minutes:02d}:{seconds:02d}{decimal_marker}{milliseconds:03d}"
+        f.write(vtt_text(tuple(segments)))
 
 
 def main():

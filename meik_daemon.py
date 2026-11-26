@@ -45,6 +45,12 @@ from core.config import (
     read_glossary_entries,
     save_glossary_entries,
 )
+from core.file_transcription import (
+    OUTPUT_FORMATS,
+    SUPPORTED_FORMATS,
+    is_supported,
+    transcribe_file,
+)
 from core.logging_setup import configure_logging
 from core.meeting_events import (
     CaptureSaved,
@@ -199,6 +205,11 @@ class _FakeTranscriber:
     def __init__(self) -> None:
         self.on_progress: Callable[[float, float], None] | None = None
 
+    SEGMENTS = (
+        {"start": 0.0, "end": 2.0, "text": "Se revisaron las ventas del trimestre"},
+        {"start": 2.0, "end": 4.0, "text": "y el plan de lanzamiento."},
+    )
+
     def transcribe_tracks(
         self, tracks: Iterable[Any], output_dir: Path, *, fallback_audio: Path | None = None
     ) -> TranscriptionResult:
@@ -221,7 +232,14 @@ class _FakeTranscriber:
             markdown_path=markdown_path,
             segment_path=segment_path,
             text=self.TEXT,
+            segments=self.SEGMENTS,
         )
+
+    def transcribe(self, audio_path: Path, output_dir: Path) -> TranscriptionResult:
+        """The single-file path used by ``files.transcribe``."""
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        return self.transcribe_tracks([("Audio", audio_path)], output_dir, fallback_audio=audio_path)
 
 
 class _FakeSummarizer:
@@ -263,6 +281,7 @@ class MeetingDaemon:
         "glossary.list": "_cmd_glossary_list",
         "glossary.save": "_cmd_glossary_save",
         "settings.get": "_cmd_settings",
+        "files.transcribe": "_cmd_files_transcribe",
         "app.quit": "_cmd_quit",
     }
 
@@ -720,15 +739,21 @@ class MeetingDaemon:
         self._auto_stop_notice = None
         return notice
 
-    def _create_transcriber(self, *, diarize: bool) -> Any:
+    def _create_transcriber(
+        self,
+        *,
+        diarize: bool,
+        model: str | None = None,
+        language: str | None = None,
+    ) -> Any:
         if self._fake:
             return _FakeTranscriber()
         return FasterWhisperTranscriber(
             TranscriptionConfig(
-                model_size=self._config.whisper_model,
+                model_size=model or self._config.whisper_model,
                 device=self._config.whisper_device,
                 compute_type=self._config.whisper_compute_type,
-                language=self._config.language,
+                language=language or self._config.language,
                 allow_cpu_fallback=self._config.allow_cpu_fallback,
                 initial_prompt=self._config.initial_prompt,
                 use_whisperx=diarize,
@@ -883,8 +908,92 @@ class MeetingDaemon:
                 )
         self.emit("search", {"query": query, "results": results})
 
-    # -- glossary and settings -------------------------------------------
+    # -- loose files -------------------------------------------------------
 
+    def _cmd_files_transcribe(self, payload: dict[str, Any]) -> None:
+        """Transcribe one audio or video file the user picked.
+
+        The checks happen here, before a worker exists: an unsupported extension
+        or a missing file must fail immediately, not after the model loads.
+        """
+
+        if self.state not in IDLE_STATES:
+            self.fail("Espera a que termine la captura o el procesamiento antes de transcribir un archivo.")
+            return
+        raw_path = payload.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            self.fail("files.transcribe necesita la ruta de un archivo.")
+            return
+        output_format = payload.get("format", "txt")
+        if output_format not in OUTPUT_FORMATS:
+            self.fail(
+                f"Formato de salida desconocido: {output_format!r}. "
+                f"Se admiten {', '.join(OUTPUT_FORMATS)}."
+            )
+            return
+        source = Path(raw_path).expanduser()
+        if not source.is_file():
+            self.fail(f"No existe el archivo {source}.")
+            return
+        if not is_supported(source):
+            supported = ", ".join(sorted(SUPPORTED_FORMATS))
+            self.fail(f"Formato no compatible: {source.suffix or 'sin extensión'}. Se admiten: {supported}.")
+            return
+
+        raw_output = payload.get("outputDir")
+        output_dir = source.parent
+        if isinstance(raw_output, str) and raw_output.strip():
+            output_dir = Path(raw_output).expanduser()
+        model = payload.get("model") if isinstance(payload.get("model"), str) else None
+        language = payload.get("language") if isinstance(payload.get("language"), str) else None
+
+        self.set_state("processing", "TRANSCRIBIENDO", f"Transcribiendo {source.name}...", "transcribing")
+        self._spawn(
+            lambda: self._file_transcribe_worker(source, output_format, output_dir, model, language),
+            "meik-file",
+        )
+
+    def _file_transcribe_worker(
+        self,
+        source: Path,
+        output_format: str,
+        output_dir: Path,
+        model: str | None,
+        language: str | None,
+    ) -> None:
+        try:
+            transcriber = self._create_transcriber(
+                diarize=False,
+                model=model or self._config.whisper_model,
+                language=language or self._config.language,
+            )
+            result = transcribe_file(
+                source,
+                output_dir=output_dir,
+                output_format=output_format,
+                on_progress=lambda processed, total: self.emit(
+                    "files.progress", {"processedSeconds": processed, "totalSeconds": total}
+                ),
+                transcriber=transcriber,
+            )
+        except Exception as exc:
+            logger.exception("No se pudo transcribir %s", source)
+            self.set_state("error", "ERROR", str(exc))
+            self.fail(str(exc))
+            return
+        self.set_state("idle", "LISTO PARA GRABAR", "El archivo ya tiene su transcripción.")
+        self.emit(
+            "files.complete",
+            {
+                "source": str(result.source),
+                "output": str(result.output_path),
+                "outputDir": str(result.output_path.parent),
+                "format": result.output_format,
+                "text": result.text,
+            },
+        )
+
+    # -- glossary and settings -------------------------------------------
     def _glossary_payload(self) -> dict[str, Any]:
         entries = read_glossary_entries()
         return {

@@ -59,14 +59,14 @@ brown.
 
 ## Desktop app (Electron, in progress)
 
-`desktop/` holds the Electron front end, built as Quique. Two screens are live:
+`desktop/` holds the Electron front end, built as Quique. Three screens are live:
 **Captura** picks the two audio sources the engine reports, shows the live meters
-and options, records, and ends with the transcript, report and analysis; and
-**Reuniones** is the library, where each meeting opens with its audio player,
-its Markdown documents in tabs, and the actions that change the folder (rename,
-transcribe, convert to MP3, copy). The Tkinter window below still exists and
-still works; the remaining screens (file transcription, glossary, settings) are
-on the way.
+and options, records, and ends with the transcript, report and analysis;
+**Reuniones** is the library, where each meeting opens with its audio player, its
+Markdown documents in tabs, and the actions that change the folder; and
+**Transcribir** takes a loose audio or video file to `txt`, `srt`, `vtt` or
+`json` with the same engine. The Tkinter window below still exists and still
+works.
 
 ```bash
 pnpm --dir desktop install

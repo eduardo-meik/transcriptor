@@ -85,6 +85,9 @@ class TranscriptionResult:
     markdown_path: Path
     segment_path: Path
     text: str
+    # Normalized ``{"start", "end", "text"}`` dicts, so a caller can write
+    # subtitles or JSON without re-parsing the Markdown segment file.
+    segments: tuple[dict[str, Any], ...] = ()
 
 
 class FasterWhisperTranscriber:
@@ -337,11 +340,25 @@ class FasterWhisperTranscriber:
         )
         segment_path.write_text(self._format_segments(segments), encoding=OUTPUT_ENCODING)
 
+        normalized: list[dict[str, Any]] = []
+        for segment in segments:
+            text_value = _get_segment_text(segment)
+            if not text_value:
+                continue
+            normalized.append(
+                {
+                    "start": float(_get_value(segment, "start", 0.0) or 0.0),
+                    "end": float(_get_value(segment, "end", 0.0) or 0.0),
+                    "text": text_value,
+                }
+            )
+
         return TranscriptionResult(
             text_path=text_path,
             markdown_path=markdown_path,
             segment_path=segment_path,
             text=text,
+            segments=tuple(normalized),
         )
 
     def _transcribe_with_whisperx(self, audio_path: Path, output_dir: Path) -> TranscriptionResult:

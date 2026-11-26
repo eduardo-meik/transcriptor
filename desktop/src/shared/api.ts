@@ -24,6 +24,15 @@ export interface MeikApi {
     openPath(path: string): Promise<boolean>
     /** Bring the main window back, used by the compact recording pill. */
     showMain(): Promise<boolean>
+    /** Native "open file" dialog filtered to the formats the engine accepts. */
+    openFile(): Promise<string | null>
+    /** Native "choose folder" dialog. */
+    pickFolder(): Promise<string | null>
+    /**
+     * The absolute path of a dropped file. Electron removed `File.path`, so the
+     * preload resolves it with `webUtils.getPathForFile`.
+     */
+    pathForFile(file: File): string
   }
   engine: {
     status(): Promise<EngineStatus>

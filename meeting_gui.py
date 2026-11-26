@@ -1,4 +1,10 @@
-"""Desktop control panel for recording and processing meeting audio."""
+"""Desktop control panel for recording and processing meeting audio.
+
+Legacy: this is the Tkinter window the assistant shipped with. The interface is
+now Quique in `desktop/` (Electron), and the engine behind both is
+`meik_daemon.py`. This module stays as a reference and as the fallback for
+`python main.py --legacy-gui`; new features belong in the desktop app.
+"""
 
 from __future__ import annotations
 

@@ -109,6 +109,11 @@ MP3 — and refuses anything outside the output root. Ctrl+K searches the librar
 by title and date as you type, and asks the engine for matches inside the
 transcripts.
 
+Two workflows guard the two halves: `ci.yml` runs ruff, mypy and the Python
+suite; `desktop.yml` runs the icon check, `tsc`, vitest and the build on every
+change under `desktop/`, `core/` or `meik_daemon.py`, with the Playwright suite
+in a manual job because it needs a virtual environment with torch.
+
 ### Design system
 
 Tokens live in `desktop/src/renderer/src/styles/tokens.css`. Every colour is

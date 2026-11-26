@@ -710,17 +710,26 @@ Decisiones tomadas al implementarlo:
    `extraResources/bin/meik-daemon.exe`. No se hizo: hay que medir tamaño y
    arranque antes de comprometerse, y hoy el venv local cubre el caso real.
 
-### Fase 10 — CI, documentación y retiro de Tk (1 día)
+### Fase 10 — CI, documentación y retiro de Tk — **hecha**
 
-1. `.github/workflows/desktop.yml` (windows-latest): `pnpm -C desktop install
-   --frozen-lockfile`, `typecheck`, `vitest run`, `electron-vite build`.
-   e2e Playwright en workflow manual/nocturno.
-2. README: nueva sección "Interfaz de escritorio (Electron)" con requisitos,
-   `pnpm dev`, `pnpm build`, y nota de que el motor sigue siendo Python.
-3. Actualizar `PLAN_MEJORAS_UI.md` (la frase "no se distribuye un instalador"
-   deja de ser cierta) y este documento con el progreso real.
-4. `main.py`: `--gui` abre Electron si está construido, `--legacy-gui` mantiene
-   Tkinter. Marcar `meeting_gui.py` como legado sin borrarlo todavía.
+1. `.github/workflows/desktop.yml` (windows-latest): `pnpm --dir desktop install
+   --frozen-lockfile`, `icons:check`, `typecheck`, `vitest run` y
+   `electron-vite build` en cada push o PR que toque `desktop/`, `core/` o
+   `meik_daemon.py`. Los e2e van en un job aparte que sólo corre a mano
+   (`workflow_dispatch`), porque necesitan un venv con torch. El `ci.yml` de
+   siempre sigue cubriendo Python.
+2. README: la sección de escritorio dice qué hace cada pantalla, cómo se corre,
+   cómo se empaqueta y que el motor sigue siendo Python.
+3. `PLAN_MEJORAS_UI.md`: la frase «no se distribuye un instalador» deja de ser
+   cierta; ahora distingue la ventana de Tkinter (código fuente + venv) de Quique
+   (instalador NSIS con el motor en `resources/`).
+4. `main.py`: `--gui` abre Electron —el ejecutable empaquetado si existe, si no el
+   binario de `node_modules`— y `--legacy-gui` mantiene Tkinter. Si nada está
+   construido, imprime los dos comandos de `pnpm` y no arranca nada a medias.
+   `meeting_gui.py` queda marcado como legado en su docstring, sin borrar: sigue
+   siendo la referencia de comportamiento y el respaldo.
+5. Este documento queda con las diez fases cerradas y las decisiones anotadas en
+   cada una.
 
 ## Paridad funcional (matriz de aceptación)
 

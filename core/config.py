@@ -94,7 +94,7 @@ def save_glossary_entries(entries: Iterable[GlossaryEntry], path: Path | None = 
     """Write the glossary atomically, keeping the existing comment header."""
 
     target = path or glossary_path()
-    header = GLOSSARY_HEADER
+    header: tuple[str, ...] = GLOSSARY_HEADER
     if target.exists():
         comments = tuple(
             raw_line.rstrip()

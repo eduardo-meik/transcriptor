@@ -49,7 +49,7 @@ No incluye (explícito):
 | Config | `core/config.py` | `AppConfig`, glosario, `.env` |
 | Datos | `outputs/<YYYYmmdd_HHMMSS>/` | `meeting_title.txt`, `transcript_raw.md`, `transcript_cleaned.md`, `meeting_report.md`, `meeting_analysis.md`, `meeting_audio.mp3`, `microphone_raw.mp3`, `system_loopback.mp3` |
 | Transcriptor de archivos | `transcriptor.py` | Whisper de archivo suelto → txt/srt/vtt/json (usa el paquete `whisper`, no `faster-whisper`) |
-| Calidad | 85 tests unittest + `ruff` + `mypy` en `.github/workflows/ci.yml` | |
+| Calidad | 255 tests unittest + `ruff` + `mypy` en `.github/workflows/ci.yml` | |
 
 Observación clave: `meeting_gui.py` ya está escrito como **UI sobre una cola de
 mensajes** (`RecordingStarted`, `CaptureSaved`, `ProcessingPhase`,
@@ -193,7 +193,8 @@ Alternativas descartadas:
   `app._optimize_audio_after_processing`, así que el adaptador debe **pasar
   esos símbolos del módulo como argumentos en tiempo de llamada** (resolución
   dinámica de globals) y re-exportar los dataclasses de mensaje desde
-  `meeting_gui`. Verificación: suite de 85 tests verde **sin modificar tests**.
+  `meeting_gui`. Verificación: suite completa verde (255 tests) sin cambiar la
+  lógica de los tests.
 - Al cerrar la Fase 10, `meeting_gui.py` queda en el repositorio como legado
   documentado (sin borrar), y README indica `--legacy-gui` para abrirlo.
 
@@ -323,7 +324,7 @@ Reglas de implementación:
 1. Ramas: `graba` renombrada a `legacy` (queda como línea de la GUI Tkinter) y
    `quique` creada desde ella para todo el trabajo del frontend. La rama remota
    sigue llamándose `origin/graba` hasta que se decida publicar `legacy`.
-2. Registrar línea base: `python -m unittest discover -s tests` (85 OK),
+2. Registrar línea base: `python -m unittest discover -s tests` (252 OK),
    `ruff`, `mypy`.
 3. Añadir a `.gitignore`: `desktop/node_modules/`, `desktop/out/`,
    `desktop/dist/`, `desktop/test-results/`, con la excepción
@@ -331,24 +332,34 @@ Reglas de implementación:
 4. Activos de marca generados desde `quique-logo.svg` con
    `desktop/scripts/icons.mjs` (ver "Identidad visual: Quique").
 
-### Fase 1 — Extracción del núcleo sin UI (1,5–2 días)
+### Fase 1 — Extracción del núcleo sin UI — **hecha**
 
-1. `core/meetings.py`: mover `MeetingEntry`, `list_meetings`,
-   `saved_meeting_audio`, `derive_meeting_title`, `format_meeting_duration`,
-   `format_elapsed`, `MEETING_TITLE_FILENAME` desde `meeting_gui.py`; re-importar
-   en `meeting_gui` para no romper `tests/test_meeting_gui.py`.
-2. `core/meeting_events.py`: mover los dataclasses de mensaje; re-exportar en
-   `meeting_gui` (mismos objetos de clase ⇒ `isinstance` sigue valiendo).
-3. `core/meeting_session.py`: `MeetingSession` con el pipeline exacto de
-   `_process_recording_worker` (captura → warnings → transcribir → limpieza →
-   informe → análisis → optimizar) recibiendo `transcriber_factory`,
-   `summarizer_factory`, `optimize` y `emit` como argumentos.
-4. `meeting_gui._process_recording_worker` delega en `MeetingSession` pasando
-   `FasterWhisperTranscriber`, `MeetingSummarizer` y
-   `self._optimize_audio_after_processing` (resueltos en la llamada, para que
-   los `mock.patch` de los tests sigan interceptando).
-5. Verificación: suite completa verde sin tocar tests; prueba manual corta de
-   grabación con la GUI Tk.
+1. `core/meeting_events.py`: los dataclasses de mensaje y el alias
+   `MeetingMessage` (antes `GuiMessage`). `meeting_gui` los importa del módulo
+   nuevo, así que siguen siendo los mismos objetos de clase y `isinstance`
+   sigue valiendo.
+2. `core/meetings.py`: `MeetingEntry`, `MEETING_TITLE_FILENAME`,
+   `format_elapsed`, `format_meeting_duration`, `saved_meeting_audio`,
+   `derive_meeting_title` y `list_meetings`. `meeting_gui` los re-exporta.
+3. `core/meeting_session.py`: `MeetingSession` + `MeetingSessionOptions` con el
+   pipeline exacto (captura → avisos → transcribir → limpieza → informe →
+   análisis → optimizar). Recibe `emit`, `create_transcriber`,
+   `summarizer_factory`, `summary_config_factory`, `optimize` y `log`, y
+   **nunca lanza**: reporta con `OperationFailed`.
+4. `meeting_gui._process_recording_worker` construye la sesión pasando
+   `self._create_transcriber`, `MeetingSummarizer`, `SummaryConfig`,
+   `self._optimize_audio_after_processing` y `logger`, todos resueltos en la
+   llamada, para que los `mock.patch` del módulo sigan interceptando.
+   El `on_progress` de la transcripción pasó de `_create_transcriber` a la
+   sesión, que es quien emite `TranscriptionProgress`.
+5. Verificación: **255 tests verde** (los 252 previos + 3 nuevos de
+   `tests/test_meeting_session.py`), `ruff` limpio y prueba de humo del
+   pipeline en sus cuatro caminos (completo, sin informes, fallo de captura y
+   canal mudo).
+6. Desviación respecto al plan: un test parcheaba
+   `meeting_gui.read_mp3_duration`, un símbolo que ahora vive en
+   `core.meetings`; se actualizó **sólo el destino del parche**
+   (`tests/test_meeting_gui.py`), sin cambiar lo que verifica.
 
 ### Fase 2 — Daemon `meik_daemon.py` (2 días)
 
@@ -549,7 +560,7 @@ Reglas de implementación:
 | Un `print` del motor corrompe el protocolo | Media / Alta | `stdout` reservado; logs a `stderr`+archivo; test que parsea todas las líneas | Test de framing con `--fake` |
 | El daemon muere por CUDA/torch y se pierde la sesión | Media / Alta | Proceso separado, reinicio con backoff, estado `error` visible, los archivos ya escritos quedan en `outputs/` | Matar el proceso a mitad de transcripción |
 | Dos grabadores simultáneos (Tk + Electron) | Baja / Crítica | `acquire_single_instance()` compartido + `requestSingleInstanceLock()` de Electron | Abrir ambas y comprobar el bloqueo |
-| Regresión en la GUI Tkinter al extraer el pipeline | Media / Alta | Re-exportar símbolos, DI en tiempo de llamada, no tocar tests | Suite de 85 tests verde |
+| Regresión en la GUI Tkinter al extraer el pipeline | Media / Alta | Re-exportar símbolos, DI en tiempo de llamada, no tocar tests | Suite completa (255 tests) verde |
 | Transcripción larga sin cancelar (no existe cancel en `transcriber.py`) | Alta / Media | Progreso + tiempo transcurrido + estado explícito; cancelación real como mejora posterior en `core/` | Grabación de 30 min |
 | Instalador gigante por torch/whisper | Alta / Media | v1 sin empaquetar Python; v2 con medición previa | Medir `dist/` |
 | MP3 de 40 MB bloquea la UI al abrir | Media / Media | Protocolo `meik-audio://` con `Range`, `preload="metadata"` | Abrir `meeting_audio.mp3` real |
